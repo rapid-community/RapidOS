@@ -1,0 +1,45 @@
+{
+  "updated_at": "2026-11-29T12:24:34Z",
+  "helium": {
+    "version": "0.22.5.1",
+    "x64": "https://github.com/imputnet/helium-windows/releases/download/0.22.5.1/helium_0.22.5.1_x64-installer.exe",
+    "arm64": "https://github.com/imputnet/helium-windows/releases/download/0.22.5.1/helium_0.22.5.1_arm64-installer.exe"
+  },
+  "thorium": {
+    "version": "M158.0.8127.41",
+    "avx2": "https://github.com/gz83/thorium/releases/download/M158.0.8127.41/thorium_AVX2_mini_installer.exe",
+    "avx": "https://github.com/gz83/thorium/releases/download/M158.0.8127.41/thorium_AVX_mini_installer.exe",
+    "sse4": "https://github.com/gz83/thorium/releases/download/M158.0.8127.41/thorium_SSE4_mini_installer.exe",
+    "sse3": "https://github.com/gz83/thorium/releases/download/M158.0.8127.41/thorium_SSE3_mini_installer.exe",
+    "arm64": "https://github.com/gz83/thorium/releases/download/M158.0.8127.41/thorium_ARM64_installer.exe"
+  },
+  "mercury": {
+    "version": "v.129.0.2",
+    "avx2": "https://github.com/Alex313031/Mercury/releases/download/v.129.0.2/mercury_129.0.2_win64_AVX2_installer.exe",
+    "avx": "https://github.com/Alex313031/Mercury/releases/download/v.129.0.2/mercury_129.0.2_win64_AVX_installer.exe",
+    "sse4": "https://github.com/Alex313031/Mercury/releases/download/v.129.0.2/mercury_129.0.2_win64_SSE4_installer.exe",
+    "sse3": "https://github.com/Alex313031/Mercury/releases/download/v.129.0.2/mercury_129.0.2_win64_SSE3_installer.exe"
+  },
+  "vivaldi": {
+    "version": "8.3.4191.47",
+    "x64": "https://downloads.vivaldi.com/stable/Vivaldi.8.3.4191.47.x64.exe",
+    "arm64": "https://downloads.vivaldi.com/stable/Vivaldi.8.3.4191.47.arm64.exe"
+  },
+  "edge": {
+    "version": "158.0.4370.45",
+    "x64": "https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/c2bf670e-30a9-46a9-b0e2-9ec403428385/MicrosoftEdgeEnterpriseX64.msi",
+    "arm64": "https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/a8858da3-7131-4372-a365-e12e15d7dbe0/MicrosoftEdgeEnterpriseARM64.msi"
+  },
+  "brave": {
+    "x64": "https://laptop-updates.brave.com/latest/winx64",
+    "arm64": "https://laptop-updates.brave.com/latest/winarm64"
+  },
+  "chrome": {
+    "x64": "https://dl.google.com/dl/chrome/install/googlechromestandaloneenterprise64.msi",
+    "arm64": "https://dl.google.com/dl/chrome/install/googlechromestandaloneenterprise_Arm64.msi"
+  },
+  "firefox": {
+    "x64": "https://download.mozilla.org/?product=firefox-latest-ssl&os=win64",
+    "arm64": "https://download.mozilla.org/?product=firefox-latest-ssl&os=win64-aarch64"
+  }
+}
