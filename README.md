@@ -1,4 +1,4 @@
-<p align="center"><a href="https://github.com/rapid-community/RapidOS"><img src="https://i.imgur.com/M2N83g1.png" alt="RapidOS logo" width="75"/></a></p>
+<p align="center"><a href="https://github.com/rapid-community/RapidOS"><img src="https://github.com/rapid-community/.github/blob/main/profile/logo.png" alt="RapidOS logo" width="75"/></a></p>
 <h1 align="center">RapidOS</h1>
 <p align="center">Turning dreams into reality</p>
 
@@ -71,7 +71,7 @@ Any other build **is not** officially supported by RapidOS.
 
 ### 📜 Documentation
 
-In the **[RapidOS documentation](https://docs.rapid-community.ru/)**, you'll find a straightforward guide to help you install Windows and RapidOS:
+In the **[RapidOS documentation](https://rapid-community.ru/docs)**, you'll find a straightforward guide to help you install Windows and RapidOS:
 
 1. **Installing Windows**:
    - We cover all the methods for installing Windows, whether you're using the Media Creation Tool, MSDL, or uppdump.
