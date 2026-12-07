@@ -172,7 +172,7 @@ def resolve_github_browser(
 
 
 def simd_exe(simd: str, *, require_win64: bool = False) -> Callable[[str], bool]:
-    pattern = re.compile(rf"(?:^|[_-.]){re.escape(simd)}(?:[_-.]|$)", re.IGNORECASE)
+    pattern = re.compile(rf"(?:^|[-_.]){re.escape(simd)}(?:[-_.]|$)", re.IGNORECASE)
     return lambda name: (
         name.lower().endswith(".exe")
         and "installer" in name.lower()
