@@ -37,15 +37,15 @@ RapidOS becomes part of your Windows installation. The included RapidOS Toolbox 
 
 Source details:
 
-- [What's removed from UWP apps](https://github.com/rapid-community/RapidOS/blob/main/Readme%20Collection/UWP%20README.md): list of packages removed by the playbook
-- [Service adjustments](https://github.com/rapid-community/RapidOS/blob/main/Readme%20Collection/Services%20README.md): services changed, disabled, or blocked
+- [What's removed from UWP apps](https://github.com/rapid-community/RapidOS/blob/main/Docs/UWP%20README.md): list of packages removed by the playbook
+- [Service adjustments](https://github.com/rapid-community/RapidOS/blob/main/Docs/Services%20README.md): services changed, disabled, or blocked
 
 ## <img src=".github/assets/icons/code.svg" width="29" height="24" align="absmiddle"/> Open-source and safe
 
 All playbook scripts and configuration files are public, alongside **AME Beta** itself:
 
 - [Check the AME Beta codebase](https://github.com/Ameliorated-LLC/trusted-uninstaller-cli/tree/public/TrustedUninstaller.CLI)
-- [Check out RapidOS code](https://github.com/rapid-community/RapidOS/tree/main/RapidOS%20Sources)
+- [Check out RapidOS code](https://github.com/rapid-community/RapidOS/tree/main/RapidOS)
 
 ## <img src=".github/assets/icons/download.svg" width="29" height="24" align="absmiddle"/> How to get started
 
