@@ -1,5 +1,7 @@
 # Streamlined services
 
+Applies to RapidOS v1.4. Startup modes are targets when the service exists; available services differ between Windows builds.
+
 ## Core services:
 
 - **Application Management (AppMgmt)** - Disabled: `Startup 4`
@@ -14,12 +16,11 @@
 ## Telemetry-related services (Disabled or internet-restricted):
 
 - **Connected User Experiences and Telemetry (DiagTrack)** - Disabled
-- **Diagnostic Service Host (diagsvc)** - Disabled
+- **Diagnostic Execution Service (diagsvc)** - Disabled
 - **NVIDIA Telemetry Container (NvTelemetryContainer)** - Disabled
-- **Telemetry Service (Telemetry)** - Disabled
 - **Troubleshooting Service (TroubleshootingSvc)** - Disabled
 - **Update Health Service (uhssvc)** - Disabled
-- **User Device Registration (UdkUserSvc)** - Network access restricted
+- **Udk User Service (UdkUserSvc)** - Network access restricted
 - **Performance Logs & Alerts (pla)** - Network access restricted
 - **Windows Event Collector (Wecsvc)** - Network access restricted
 - **Windows Error Reporting Service (WerSvc)** - Network access restricted
