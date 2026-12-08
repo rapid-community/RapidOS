@@ -2,7 +2,7 @@ name: Update Browser Links
 
 on:
   schedule:
-    - cron: '0 6 * * *'
+    - cron: '17 6,18 * * *'
   workflow_dispatch:
 
 permissions:
@@ -10,7 +10,7 @@ permissions:
 
 concurrency:
   group: update-browsers
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   update:
@@ -18,6 +18,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/checkout@v4
         with:
@@ -41,5 +43,5 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -m "chore(links): update browsers.json"
-          git pull --rebase
-          git push
+          git pull --rebase origin links
+          git push origin HEAD:links
