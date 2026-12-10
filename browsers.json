@@ -1,9 +1,9 @@
 {
-  "updated_at": "2026-12-09T20:50:36Z",
+  "updated_at": "2026-12-10T22:34:20Z",
   "helium": {
-    "version": "0.22.7.1",
-    "x64": "https://github.com/imputnet/helium-windows/releases/download/0.22.7.1/helium_0.22.7.1_x64-installer.exe",
-    "arm64": "https://github.com/imputnet/helium-windows/releases/download/0.22.7.1/helium_0.22.7.1_arm64-installer.exe"
+    "version": "0.23.1.1",
+    "x64": "https://github.com/imputnet/helium-windows/releases/download/0.23.1.1/helium_0.23.1.1_x64-installer.exe",
+    "arm64": "https://github.com/imputnet/helium-windows/releases/download/0.23.1.1/helium_0.23.1.1_arm64-installer.exe"
   },
   "thorium": {
     "version": "M158.0.8127.41",
@@ -21,9 +21,9 @@
     "sse3": "https://github.com/Alex313031/Mercury/releases/download/v.129.0.2/mercury_129.0.2_win64_SSE3_installer.exe"
   },
   "vivaldi": {
-    "version": "8.3.4191.55",
-    "x64": "https://downloads.vivaldi.com/stable/Vivaldi.8.3.4191.55.x64.exe",
-    "arm64": "https://downloads.vivaldi.com/stable/Vivaldi.8.3.4191.55.arm64.exe"
+    "version": "8.3.4191.57",
+    "x64": "https://downloads.vivaldi.com/stable/Vivaldi.8.3.4191.57.x64.exe",
+    "arm64": "https://downloads.vivaldi.com/stable/Vivaldi.8.3.4191.57.arm64.exe"
   },
   "edge": {
     "version": "158.0.4370.61",
