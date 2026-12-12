@@ -34,6 +34,7 @@ if "%~1"=="" (
     echo   Set-Pages.cmd -add home
     echo   Set-Pages.cmd -remove privacy
     echo.
+    exit /b 1
 ) else if /i "%~1" neq "-add" if /i "%~1" neq "-remove" (
     echo Error: Invalid argument "%~1"
     echo.
@@ -49,7 +50,10 @@ if "%~1"=="" (
     echo   Set-Pages.cmd -add home
     echo   Set-Pages.cmd -remove privacy
     echo.
+    exit /b 1
 )
+
+if "%~2"=="" exit /b 1
 
 set "___pageKey=HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer"
 set ___currentPages=
@@ -57,18 +61,20 @@ set ___currentPages=
 (for /f "usebackq tokens=3*" %%a in (`reg query "%___pageKey%" /v "SettingsPageVisibility"`) do (set "___currentPages=%%a%%b")) > nul 2>&1
 if defined ___currentPages set "___currentPages=%___currentPages: =%"
 
-if "%~1"=="-add" (
+if /i "%~1"=="-add" (
     if "%~2"=="" (
         echo.
     ) else (
         call :addPage "%~2"
+        if errorlevel 1 exit /b 1
     )
 )
-if "%~1"=="-remove" (
+if /i "%~1"=="-remove" (
     if "%~2"=="" (
         echo.
     ) else (
         call :removePage "%~2"
+        if errorlevel 1 exit /b 1
     )
 )
 if not "%~1"=="-add" if not "%~1"=="-remove" (
@@ -81,33 +87,49 @@ goto :eof
 
 :addPage
     echo Adding %~1...
-    if not defined ___currentPages (
-        set "___newValue=hide:%~1"
-    ) else (
-        echo %___currentPages% | find "%~1" > nul && (
-            echo This parameter has already been added.
-            goto :eof
-        )
-        set "___newValue=%___currentPages%;%~1"
-    )
-    reg add "%___pageKey%" /v "SettingsPageVisibility" /t REG_SZ /d "%___newValue%" /f > nul
-    reg query "%___pageKey%" /v "SettingsPageVisibility" | find "%___newValue%" > nul 2>&1 && echo Successful || echo Failed
-    goto :eof
+    set "___action=add"
+    goto :editPage
 
 :removePage
     echo Removing %~1...
-    if not defined ___currentPages exit /b
+    if not defined ___currentPages exit /b 0
+    set "___action=remove"
 
-    set "___page=%~1"
-    call set "___newPages=%%___currentPages:%___page%=%%"
-    set "___newPages=%___newPages:;;=;%"
-    set "___newPages=%___newPages:;;=;%"
-    if "%___newPages:~-1%"==";" set "___newPages=%___newPages:~0,-1%"
-    if "%___newPages:~-1%"==" " set "___newPages=%___newPages:~0,-1%"
-    if "%___newPages%"=="%___currentPages%" (
-        echo This parameter does not exist.
-        goto :eof
+:editPage
+    setlocal EnableDelayedExpansion
+    set "___mode=hide"
+    set "___pages="
+    for /f "tokens=1* delims=:" %%a in ("%___currentPages%") do (
+        set "___mode=%%a"
+        set "___pages=%%b"
     )
-    reg add "%___pageKey%" /v "SettingsPageVisibility" /t REG_SZ /d "%___newPages%" /f > nul
-    reg query "%___pageKey%" /v "SettingsPageVisibility" | find "%___newPages%" > nul 2>&1 && echo Successful || echo Failed
-    goto :eof
+    if /i not "!___mode!"=="hide" if /i not "!___mode!"=="showonly" (
+        echo Failed: Invalid SettingsPageVisibility prefix.
+        exit /b 1
+    )
+    set "___append=1"
+    if /i "!___action!"=="remove" set "___append="
+    if /i "!___mode!"=="showonly" (
+        if defined ___append (set "___append=") else set "___append=1"
+    )
+    set "___newPages="
+    set "___found="
+    if defined ___pages for %%a in (%___pages:;= %) do (
+        if /i "%%a"=="%~1" (set "___found=1") else (
+            if defined ___newPages (set "___newPages=!___newPages!;%%a") else set "___newPages=%%a"
+        )
+    )
+    if defined ___append (
+        if defined ___found exit /b 0
+        if defined ___newPages (set "___newPages=!___newPages!;%~1") else set "___newPages=%~1"
+    ) else if not defined ___found exit /b 0
+    if /i "!___mode!"=="hide" if not defined ___newPages (
+        reg delete "%___pageKey%" /v "SettingsPageVisibility" /f > nul
+        if errorlevel 1 (echo Failed & exit /b 1)
+        echo Successful
+        exit /b 0
+    )
+    reg add "%___pageKey%" /v "SettingsPageVisibility" /t REG_SZ /d "!___mode!:!___newPages!" /f > nul
+    if errorlevel 1 (echo Failed & exit /b 1)
+    echo Successful
+    exit /b 0

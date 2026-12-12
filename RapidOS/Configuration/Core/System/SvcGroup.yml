@@ -21,7 +21,7 @@ actions:
         $reg = 'HKLM:\SYSTEM\CurrentControlSet\Services\';
         foreach ($svc in $old) {Edit-Registry -Path ($reg + $svc) -Name 'SvcHostSplitDisable' -Remove}
 
-        $memgb = [double]((Get-Specs -RAM) -replace '[^0-9,.]');
+        $memgb = Get-Specs -RAM;
         if ($memgb -gt 8) {return}
 
         $svcs = @(

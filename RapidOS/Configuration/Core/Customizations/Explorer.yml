@@ -90,13 +90,6 @@ actions:
       type: REG_SZ
       data: '100'
 
-  # === Activate window on hover after 200 ms to avoid misclicks ===
-  - !registryValue:
-      path: 'HKCU\Control Panel\Desktop'
-      value: 'ActiveWndTrkTimeout'
-      type: REG_DWORD
-      data: '200'
-
   # === Mark app as not responding after 3 sec instead of 5 ===
   - !registryValue:
       path: 'HKCU\Control Panel\Desktop'
@@ -127,10 +120,11 @@ actions:
         copy $src ((Get-UserPath) + '\RapidOS Toolbox.lnk') -Force;
         mkdir ($env:SystemDrive + '\Users\Default\Desktop') -Force *>$null;
         copy $src ($env:SystemDrive + '\Users\Default\Desktop\RapidOS Toolbox.lnk') -Force;
-        gci 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' -EA 0 | ? {$_.PSChildName -like 'S-1-5-21-*' -and $_.PSChildName -notmatch '_'} | % {
+        gci 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' -EA 0 | ? {$_.PSChildName -like 'S-1-5-21-*' -and $_.PSChildName -notlike '*_*'} | % {
           $prof = (Get-ItemProperty $_.PSPath -EA 0).ProfileImagePath;
           if ($prof) {
-            $desk = (Get-ItemProperty ('Registry::HKU\' + $_.PSChildName + '\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders') -EA 0).Desktop;
+            $k = Get-Item ('Registry::HKU\' + $_.PSChildName + '\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders') -EA 0;
+            $desk = if ($k) {$v = $k.GetValue('Desktop', '', 'DoNotExpandEnvironmentNames'); $k.Dispose(); $v};
             if ($desk) {$desk = $desk.Replace('%USERPROFILE%', $prof).Replace('%SystemDrive%', $env:SystemDrive)} else {$desk = $prof + '\Desktop'};
             mkdir $desk -Force *>$null;
             copy $src ($desk + '\RapidOS Toolbox.lnk') -Force

@@ -1,10 +1,13 @@
 ---
-title: Toggle hive
-description: Mounts or unmounts the default user hive to propagate settings to the system user template
+title: Mount default user hive
+description: Mounts the default user hive to propagate settings to the system user template
 actions:
   - !powerShell:
       wait: true
       command: |
-        $hive = 'HKU\AME_UserHive_Default'
+        $reg = 'HKU\AME_UserHive_Default'
         $path = $env:SystemDrive + '\Users\Default\NTUSER.DAT'
-        if (Test-Path $hive) {reg unload $hive} else {reg load $hive $path}
+        if (!(Test-Path ('Registry::' + $reg))) {
+          reg load $reg $path >$null
+          if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
+        }

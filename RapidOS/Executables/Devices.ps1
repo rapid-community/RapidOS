@@ -8,31 +8,20 @@ param (
 # === Check for VMs ===
 if (Test-VM) {return}
 
-function Set-MessageSignaledInterrupt {
-    $targets = @()
+function MessageSignaledInterrupt {
+    $targets = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 
     # === GPU ===
-    $gpus = Get-CimInstance -ClassName Win32_PnPEntity -EA 0 | ? {
-        $_.PNPDeviceID -like 'PCI\*' -and
-        $_.ClassGuid -eq '{4d36e968-e325-11ce-bfc1-08002be10318}' -and
-        $_.ConfigManagerErrorCode -eq 0
-    }
-    foreach ($gpu in $gpus) {$targets += $gpu.PNPDeviceID}
+    $gpus = Get-CimInstance -ClassName Win32_PnPEntity -Filter "PNPDeviceID LIKE 'PCI\\%' AND ClassGuid='{4d36e968-e325-11ce-bfc1-08002be10318}' AND ConfigManagerErrorCode=0" -EA 0
+    foreach ($gpu in $gpus) {[void]$targets.Add($gpu.PNPDeviceID)}
 
     # === USB ===
-    $usb = Get-CimInstance -ClassName Win32_USBController -EA 0 | ? {
-        $_.PNPDeviceID -like 'PCI\*' -and
-        $_.ConfigManagerErrorCode -ne 22
-    }
-    foreach ($u in $usb) {if ($u.PNPDeviceID -notin $targets) {$targets += $u.PNPDeviceID}}
+    $usb = Get-CimInstance -ClassName Win32_USBController -Filter "PNPDeviceID LIKE 'PCI\\%' AND ConfigManagerErrorCode!=22" -EA 0
+    foreach ($u in $usb) {[void]$targets.Add($u.PNPDeviceID)}
 
     # === Audio ===
-    $audio = Get-CimInstance -ClassName Win32_PnPEntity -EA 0 | ? {
-        $_.PNPDeviceID -like 'PCI\*' -and
-        $_.Service -eq 'HDAudBus' -and
-        $_.ConfigManagerErrorCode -eq 0
-    }
-    foreach ($a in $audio) {if ($a.PNPDeviceID -notin $targets) {$targets += $a.PNPDeviceID}}
+    $audio = Get-CimInstance -ClassName Win32_PnPEntity -Filter "PNPDeviceID LIKE 'PCI\\%' AND Service='HDAudBus' AND ConfigManagerErrorCode=0" -EA 0
+    foreach ($a in $audio) {[void]$targets.Add($a.PNPDeviceID)}
 
     foreach ($id in $targets) {
         $msi = "HKLM\SYSTEM\CurrentControlSet\Enum\$id\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties"
@@ -40,7 +29,7 @@ function Set-MessageSignaledInterrupt {
     }
 }
 
-function Set-NetConfig {
+function NetConfig {
     # ==============================
     # Variables
     # ==============================
@@ -52,18 +41,19 @@ function Set-NetConfig {
     # Adapters
     # ==============================
     $adapters = gci $reg -EA 0 | ? {$_.PSChildName -match '^\d{4}$'}
-    foreach ($adapter in $adapters) {
+    $targets = @(foreach ($adapter in $adapters) {
         $path = "$reg\$($adapter.PSChildName)"
         $data = Get-ItemProperty -Path $path -EA 0
         $dev = $data.MatchingDeviceId
-
-        # === Validation ===
-        if ([string]::IsNullOrWhiteSpace($dev) -or $dev -notmatch '^PCI\\') {continue}
-
-        # === Hardware ID ===
+        if ([string]::IsNullOrWhiteSpace($dev) -or !$dev.StartsWith('PCI\', 'OrdinalIgnoreCase')) {continue}
         if ($dev -match 'VEN_([0-9A-F]{4})') {
-            $id = $Matches[1].ToUpper()
-        } else {continue}
+            [pscustomobject]@{Path = $path; Id = $Matches[1].ToUpper()}
+        }
+    })
+    if ($targets) {Export-RegState -Path @($targets.Path) -JsonPath "$env:SystemRoot\RapidScripts\Adapters.json"}
+    foreach ($target in $targets) {
+        $path = $target.Path
+        $id = $target.Id
 
         # === Cleanup ===
         Edit-Registry -Path $path -Name '*SpeedDuplex' -Remove
@@ -73,7 +63,7 @@ function Set-NetConfig {
         # NDIS
         # ==============================
         # === Common ===
-        $config = [ordered]@{
+        $config = @{
             "*DeviceSleepOnDisconnect"="0"; "*EncapsulatedPacketTaskOffload"="1";
             "*EncapsulatedPacketTaskOffloadNvgre"="1"; "*EncapsulatedPacketTaskOffloadVxlan"="1";
             "*FlowControl"="0"; "*IPChecksumOffloadIPv4"="3"; "*IPsecOffloadV1IPv4"="3";
@@ -81,12 +71,12 @@ function Set-NetConfig {
             "*PMARPOffload"="1"; "*PMNSOffload"="1"; "*PMWiFiRekeyOffload"="1";
             "*PacketDirect"="1"; "*RscIPv4"="0"; "*RscIPv6"="0";
             "*TCPChecksumOffloadIPv4"="3"; "*TCPChecksumOffloadIPv6"="3";
-            "*TCPConnectionOffloadIPv4"="3"; "*TCPConnectionOffloadIPv6"="3";
             "*TCPUDPChecksumOffloadIPv4"="3"; "*TCPUDPChecksumOffloadIPv6"="3";
             "*UDPChecksumOffloadIPv4"="3"; "*UDPChecksumOffloadIPv6"="3";
             "*UdpRsc"="1"; "*UsoIPv4"="1"; "*UsoIPv6"="1"; "ForceRscEnabled"="0";
-            "*EEE"="0"; "EEELinkAdvertisement"="0"; "EnableGreenEthernet"="0"
+            "*EEE"="0"; "EEELinkAdvertisement"="0"
         }
+        $str = @{"EnableGreenEthernet"="0"}
 
         # === Vendor ===
         switch ($id) {
@@ -100,11 +90,9 @@ function Set-NetConfig {
                     "I218DisablePLLShutGiga"="1"; "I219DisableK1Off"="1"; "ForceLtrValue"="0";
                     "EnableWakeOnManagmentOnTCO"="0"; "EnablePHYFlexibleSpeed"="0"; "EnablePHYWakeUp"="0";
                     "EnableD0PHYFlexibleSpeed"="0"; "EnableSavePowerNow"="0"; "SipsEnabled"="0"; "WakeOnFastStartup"="0";
-                    "EnableD3ColdInS0"="0"; "*SSIdleTimeout"="0"; "SSIdleTimeoutMS"="0";
-                    "LatencyToleranceReporting"="0"; "*VMQ"="0"; "VMQSupported"="0";
-                    "EnableAdaptiveQueuing"="0"; "StoreBadPackets"="0"; "DropHighlyFragmentedPacket"="1";
-                    "EnableCoalesce"="0"; "AllowFlowControlFrames"="0"; "*StoreBadPackets"="0"; "EnableTss"="1";
-                    "*PriorityVLANTag"="0"
+                    "EnableD3ColdInS0"="0"; "*SSIdleTimeout"="0"; "SSIdleTimeoutMS"="0"; "LatencyToleranceReporting"="0";
+                    "*VMQ"="0"; "VMQSupported"="0"; "EnableAdaptiveQueuing"="0"; "EnableCoalesce"="0"; "AllowFlowControlFrames"="0";
+                    "StoreBadPackets"="0"; "*StoreBadPackets"="0"; "EnableTss"="1"; "*PriorityVLANTag"="0"
                 }
                 # === Desktop ===
                 if (!$laptop) {
@@ -122,20 +110,21 @@ function Set-NetConfig {
                 $map = @{
                     "*InterruptModeration"=$val; "*LsoV2IPv4"="0"; "*LsoV2IPv6"="0";
                     "*VMQ"="0"; "VMQSupported"="0"; "EnableAdaptiveQueuing"="0";
-                    "StoreBadPackets"="0"; "DropHighlyFragmentedPacket"="1"; "EnableCoalesce"="0";
-                    "AllowFlowControlFrames"="0"; "*StoreBadPackets"="0"; "EnableTss"="1"; "*PriorityVLANTag"="0";
+                    "EnableCoalesce"="0"; "AllowFlowControlFrames"="0"; "StoreBadPackets"="0";
+                    "*StoreBadPackets"="0"; "EnableTss"="1"; "*PriorityVLANTag"="0";
                     "*WakeOnMagicPacket"="0"; "*WakeOnPattern"="0"; "*JumboPacket"="1514";
-                    "*NumRssQueues"="1"; "S5WakeOnLan"="0"; "WolShutdownLinkSpeed"="2"; "*SSIdleTimeout"="0";
-                    "*SSIdleTimeoutScreenOff"="0"; "AdvancedEEE"="0"; "CLKREQ"="0"; "EEEPlus"="0";
-                    "GPPSW"="0"; "EPSDRT"="0"; "GigaLite"="0"; "PnPCapabilities"="36"
+                    "*SSIdleTimeout"="0"; "*SSIdleTimeoutScreenOff"="0"; "CLKREQ"="0"; "EEEPlus"="0";
+                    "EPSDRT"="0"; "PnPCapabilities"="24"
                 }
+                $str += @{"S5WakeOnLan"="0"; "WolShutdownLinkSpeed"="2"; "AdvancedEEE"="0"; "GPPSW"="0"; "GigaLite"="0"}
                 # === Desktop ===
                 if (!$laptop) {
                     $map += @{
                         "DynamicLTR"="0";
                         "*IdleRestriction"="1"; "*SelectiveSuspend"="0"; "*ModernStandbyWoLMagicPacket"="0";
-                        "ASPM"="0"; "EnableAspm"="0"; "PowerSavingMode"="0"; "PowerDownPll"="0"; "LTROBF"="0"
+                        "ASPM"="0"; "EnableAspm"="0"
                     }
+                    $str += @{"PowerSavingMode"="0"; "PowerDownPll"="0"}
                 }
                 $config += $map
             }
@@ -161,43 +150,81 @@ function Set-NetConfig {
 
         # === Apply ===
         foreach ($key in $config.Keys) {
-            Edit-Registry -Path $path -Name $key -Type DWord -Value $config[$key]
+            $type = if ($key.StartsWith('*')) {'String'} else {'DWord'}
+            Edit-Registry -Path $path -Name $key -Type $type -Value $config[$key]
+        }
+        foreach ($key in $str.Keys) {
+            Edit-Registry -Path $path -Name $key -Value $str[$key]
         }
     }
 
-    # ==============================
-    # Global TCP
-    # ==============================
     # === Coalescing ===
-    Set-NetOffloadGlobalSetting -ReceiveSegmentCoalescing Disable -EA 0
-    Set-NetOffloadGlobalSetting -PacketCoalescingFilter Disable -EA 0
-
-    # === Ack ===
-    $netadapters = Get-NetAdapter -EA 0
-    foreach ($adapter in $netadapters) {
-        $guid = $adapter.InterfaceGuid
-        $path = "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$guid"
-        if (Test-Path $path) {
-            Edit-Registry -Path $path -Name 'TcpAckFrequency' -Type DWord -Value 1
-            Edit-Registry -Path $path -Name 'TcpDelAckTicks' -Type DWord -Value 0
-        }
-    }
+    Set-NetOffloadGlobalSetting -ReceiveSegmentCoalescing Disable
+    Set-NetOffloadGlobalSetting -PacketCoalescingFilter Disable
 }
 
-function Set-DrivesConfiguration {
-    # === Check if the system has an SSD ===
-    $letter = $env:SystemDrive.Substring(0, 1)
-    $disk = (Get-Partition -DriveLetter $letter).DiskNumber
-    $serial = (Get-Disk -Number $disk).SerialNumber.TrimStart()
-    $media = (Get-PhysicalDisk -SerialNumber $serial).MediaType
+function DrivesConfiguration {
+    try {
+        $letter = $env:SystemDrive.Substring(0, 1)
+        $disk = Get-Partition -DriveLetter $letter -EA 1 | Get-Disk -EA 1
+        $pd = $disk | Get-PhysicalDisk -EA 1
+    } catch {
+        Write-Host "System drive media type is unconfirmed. $_"
+        return
+    }
+
+    Add-Type @'
+    using System;
+    using System.Runtime.InteropServices;
+    public class Media {
+        [StructLayout(LayoutKind.Sequential)]
+        struct QUERY {public int PropertyId; public int QueryType;}
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern IntPtr CreateFile(string name, uint access, uint share, IntPtr sec, uint mode, uint flags, IntPtr template);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool DeviceIoControl(IntPtr dev, uint ioctl, byte[] inBuf, uint inLen, byte[] outBuf, uint outLen, ref uint returned, IntPtr overlapped);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool CloseHandle(IntPtr h);
+        public static int NoSeekPenalty(string device) {
+            IntPtr h = CreateFile(device, 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+            if (h == IntPtr.Zero) {return -1;}
+            if (h.ToInt64() == -1) {return -1;}
+            try {
+                byte[] q = new byte[16];
+                BitConverter.GetBytes((int)7).CopyTo(q, 0);
+                byte[] outBuf = new byte[12];
+                uint returned = 0;
+                if (!DeviceIoControl(h, 0x2D1400, q, (uint)q.Length, outBuf, (uint)outBuf.Length, ref returned, IntPtr.Zero)) {return -1;}
+                if (BitConverter.ToBoolean(outBuf, 8)) {return 0;}
+                return 1;
+            } finally {CloseHandle(h);}
+        }
+    }
+'@
+
+    $ssd = if ($disk -and $pd -and @($disk).Count -eq 1 -and @($pd).Count -eq 1 -and
+        $disk.BusType -notin 'RAID', 'Spaces', 'Virtual', 'File Backed Virtual' -and
+        $pd.BusType -notin 'RAID', 'Spaces', 'Virtual', 'File Backed Virtual') {
+        if ($pd.BusType -eq 'NVMe') {$true}
+        else {
+            switch ($pd.MediaType) {
+                'SSD' {$true}
+                {$_ -in 'HDD', 'SCM'} {$false}
+                default {
+                    $penalty = [Media]::NoSeekPenalty('\\.\PhysicalDrive' + $disk.Number)
+                    if ($penalty -eq 1) {$true} elseif ($penalty -eq 0) {$false}
+                }
+            }
+        }
+    }
 
     # ==============================
     # Apply if the drive is an SSD
     # ==============================
-    if ($media -eq 'SSD') {
-        Write-Host "Configuring system settings for SSD..."
+    if ($ssd) {
+        Write-Host "Configuring SSD..."
 
-        # === Disable hibernation ===
+        # === Hibernation by device type ===
         if (!(Test-Laptop)) {
             powercfg /h off
             Edit-Registry -Path 'HKLM\SOFTWARE\Policies\Microsoft\Windows\System' -Name 'HiberbootEnabled' -Type DWord -Value 0
@@ -206,32 +233,26 @@ function Set-DrivesConfiguration {
             Edit-Registry -Path 'HKLM\SYSTEM\CurrentControlSet\Control\Power' -Name 'HibernateEnabled' -Type DWord -Value 0
         } else {
             powercfg /h /type reduced
-            powercfg hibernate size 0
-            powercfg /h /type reduced
         }
 
         # === Enable TRIM support ===
         fsutil behavior set disabledeletenotify 0 *>$null
 
-        # === Disable task related to HDD ===
         Disable-ScheduledTask -TaskPath "\Microsoft\Windows\Data Integrity Scan\" -TaskName "Data Integrity Scan" *>$null
-
-        Write-Host "Configuration for SSD completed."
     } else {
-        Write-Host "No SSD drive found."
+        Write-Host $(if ($null -eq $ssd) {'System drive type unknown; SSD settings skipped.'} else {"System drive is $($pd.MediaType); SSD settings skipped."})
+        if ($null -eq $ssd) {return}
     }
 
-    # === Optimize C:\ ===
-    Get-Volume -DriveLetter C | Optimize-Volume
+    # === Optimize system drive ===
+    Get-Volume -DriveLetter $letter | Optimize-Volume
 }
 
-function Set-AudioPowerConfig {
+function AudioPowerSettings {
     if (Test-Laptop) {return}
 
     $reg = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e96c-e325-11ce-bfc1-08002be10318}'
     $val = [byte[]](0x00, 0x00, 0x00, 0x00)
-
-    if (!(Test-Path $reg)) {return}
 
     $entries = gci $reg -EA 0 | ? {$_.PSChildName -match '^\d{4}$'}
     foreach ($entry in $entries) {
@@ -243,17 +264,12 @@ function Set-AudioPowerConfig {
     }
 }
 
-# === Disable device power saving on desktops ===
-if (!(Test-Laptop)) {
-    Set-CimInstance -Namespace 'root\wmi' -Query 'SELECT * FROM MSPower_DeviceEnable' -Property @{Enable = $false}
-}
-
 foreach ($arg in $Device) {
     switch ($arg) {
-        "Configure-DeviceInterrupts" {Set-MessageSignaledInterrupt}
-        "Configure-Adapters" {Set-NetConfig}
-        "Configure-Drives" {Set-DrivesConfiguration}
-        "Configure-Audio" {Set-AudioPowerConfig}
+        "Configure-DeviceInterrupts" {MessageSignaledInterrupt}
+        "Configure-Adapters" {NetConfig}
+        "Configure-Drives" {DrivesConfiguration}
+        "Configure-Audio" {AudioPowerSettings}
         default {Write-Host "Error: Invalid argument `"$arg`"" -F Red}
     }
 }

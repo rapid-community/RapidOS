@@ -25,3 +25,11 @@ actions:
       wait: true
       exe: 'powershell'
       args: '-EP Bypass -C ".\Devices.ps1 -Device Configure-Audio"'
+
+  # === Disable device power saving on desktops ===
+  - !powerShell:
+      runas: currentUserElevated
+      wait: true
+      command: >-
+        if (Test-Laptop) {return};
+        Set-CimInstance -Namespace 'root\wmi' -Query 'SELECT * FROM MSPower_DeviceEnable' -Property @{Enable = $false}

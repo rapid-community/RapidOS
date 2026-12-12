@@ -1,23 +1,38 @@
 function LimitNetwork {
-    param ([string[]]$Services)
+    param ([string[]]$Services, [switch]$Restore)
 
-    $sys = "$env:SystemRoot\System32"
-    $exe = 'restricted.exe'
-    $dest = "$sys\$exe"
+    $dest = "$env:SystemRoot\System32\restricted.exe"
+    $tool = "$env:SystemRoot\RapidScripts\$(if ((Get-Specs -Arch) -eq 'arm64') {'NetBlockARM64.exe'} else {'NetBlock.exe'})"
 
-    if (!(Test-Path $dest)) {copy "$sys\svchost.exe" $dest -Force}
-    & "$env:SystemRoot\RapidScripts\NetBlock.exe" install $dest *>$null
+    if ($Restore) {
+        & $tool remove *>$null
+        if ($LASTEXITCODE) {Write-Warning "NetBlock remove failed ($LASTEXITCODE)."}
+        $from = 'restricted.exe'; $to = 'svchost.exe'
+    } else {
+        if (!$Services) {return}
+        if (!(Test-Path $dest)) {copy "$env:SystemRoot\System32\svchost.exe" $dest -Force -EA 1}
+        & $tool install $dest *>$null
+        if ($LASTEXITCODE) {Write-Warning "NetBlock install failed ($LASTEXITCODE)."; return}
+        $from = 'svchost.exe'; $to = 'restricted.exe'
+    }
 
     foreach ($svc in $Services) {
         $reg = "HKLM:\SYSTEM\CurrentControlSet\Services\$svc"
-        $val = (Get-ItemProperty $reg -Name ImagePath -EA 0).ImagePath
-        
-        if ($val -like "*svchost.exe*" -and $val -notlike "*$exe*") {
-            $new = $val -replace "svchost\.exe", $exe
-            Edit-Registry -Path $reg -Name ImagePath -Value $new
-            Write-Host "Service '$svc' now uses restricted svchost." -F DarkGray
+        if (!(Test-Path $reg)) {continue}
+        try {
+            $key = Get-Item $reg -EA 1
+            $val = try {[string]$key.GetValue('ImagePath', '', 'DoNotExpandEnvironmentNames')} finally {$key.Dispose()}
+        } catch {
+            Write-Warning "Service '$svc': $($_.Exception.Message)"
+            continue
         }
+        if (!$val -or $val -notlike "*$from*") {continue}
+        $new = $val -replace $from.Replace('.', '\.'), $to
+        Edit-Registry -Path $reg -Name ImagePath -Type ExpandString -Value $new
+        Write-Host "Service '$svc' -> $to" -F DarkGray
     }
+
+    if ($Restore) {del $dest -Force -EA 0}
 }
 
 function Get-Specs {
@@ -27,30 +42,38 @@ function Get-Specs {
         [switch]$RAM, [switch]$GPU
     )
 
-    $All = !$PSBoundParameters.Count
+    $all = !$PSBoundParameters.Count
 
-    if ($All -or $OS -or $Build -or $CPU -or $Cores -or $RAM) {
-        Add-Type @"
+    if ($all -or $OS -or $Build -or $CPU -or $Cores -or $Threads -or $RAM) {
+        Add-Type @'
         using System; using System.Runtime.InteropServices;
         public class Sys {
-            [DllImport("Winbrand.dll", CharSet=CharSet.Unicode)] static extern string BrandingFormatString(string f);
-            public static string OS() {return BrandingFormatString("%WINDOWS_LONG%");}
+            [DllImport("Winbrand.dll", CharSet=CharSet.Unicode)] static extern IntPtr BrandingFormatString(string f);
+            [DllImport("kernel32.dll")] static extern IntPtr GlobalFree(IntPtr p);
+            public static string OS() {
+                var p=BrandingFormatString("%WINDOWS_LONG%");
+                try {return Marshal.PtrToStringUni(p);} finally {if(p!=IntPtr.Zero) GlobalFree(p);}
+            }
             [DllImport("kernel32")] static extern bool GlobalMemoryStatusEx(ref M b);
             [StructLayout(LayoutKind.Sequential)] public struct M {public uint l; public uint d; public ulong t; public ulong a; public ulong p; public ulong ap; public ulong v; public ulong av; public ulong x;}
             public static ulong RAM() {var m=new M(); m.l=(uint)Marshal.SizeOf(typeof(M)); GlobalMemoryStatusEx(ref m); return m.t;}
-            [DllImport("kernel32")] static extern bool GetLogicalProcessorInformation(IntPtr b, ref uint l);
-            public static int Cores() {  
-                uint l=0; GetLogicalProcessorInformation(IntPtr.Zero, ref l); 
-                var b=Marshal.AllocHGlobal((int)l); GetLogicalProcessorInformation(b, ref l);
-                int c=0; int s=IntPtr.Size==8?32:24; long p=b.ToInt64(); 
-                for(int i=0;i<l;i+=s) if(Marshal.ReadInt32((IntPtr)(p+i+IntPtr.Size))==0) c++; 
-                Marshal.FreeHGlobal(b); return c;  
+            [DllImport("kernel32", SetLastError=true)] static extern bool GetLogicalProcessorInformation(IntPtr b, ref uint l);
+            public static int Cores() {
+                uint l=0;
+                if(GetLogicalProcessorInformation(IntPtr.Zero, ref l) || Marshal.GetLastWin32Error()!=122 || l==0 || l>int.MaxValue) return 0;
+                var b=Marshal.AllocHGlobal((int)l);
+                try {
+                    if(!GetLogicalProcessorInformation(b, ref l)) return 0;
+                    int c=0; int s=IntPtr.Size==8?32:24; long p=b.ToInt64();
+                    for(int i=0;i<l;i+=s) if(Marshal.ReadInt32((IntPtr)(p+i+IntPtr.Size))==0) c++;
+                    return c;
+                } finally {Marshal.FreeHGlobal(b);}
             }
         }
-"@ *>$null
+'@ *>$null
     }
 
-    if ($All -or $OS -or $Build) {
+    if ($all -or $OS -or $Build) {
         if ([Sys] -as [type]) {
             $_os = [Sys]::OS()
             if (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -EA 0) {
@@ -59,7 +82,7 @@ function Get-Specs {
             }
         } elseif ($win = Get-CimInstance Win32_OperatingSystem -EA 0) {
             $_os = $win.Caption
-            $ver = "$($win.BuildNumber).$($win.UBR)"
+            $ver = "$($win.BuildNumber)." + (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -EA 0).UBR
         } elseif (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -EA 0) {
             $props = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -EA 0
             $_os = $props.ProductName
@@ -68,47 +91,43 @@ function Get-Specs {
         $full = "$_os (v$ver)"
     }
 
-    if ($All -or $Arch) {
+    if ($all -or $Arch) {
         if ([Environment]::Is64BitOperatingSystem) {
-            $arm = (Get-CimInstance Win32_ComputerSystem -EA 0).SystemType -match 'ARM64' -or $env:PROCESSOR_ARCHITECTURE -eq 'ARM64'
+            $arm = (Get-CimInstance Win32_ComputerSystem -EA 0).SystemType -like '*ARM64*' -or $env:PROCESSOR_ARCHITECTURE -eq 'ARM64'
             $_arch = if ($arm) {'arm64'} else {'x64'}
         } else {
             $_arch = 'x86'
         }
     }
 
-    if ($All -or $CPU -or $Cores -or $Threads) {
+    if ($all -or $CPU -or $Cores -or $Threads) {
         $obj = Get-CimInstance Win32_Processor -EA 0 | Select -First 1
         if ($obj) {
-            $_cpu = ($obj.Name -replace '\(R\)|\(TM\)|\s+',' ').Trim()
+            if ($obj.Name) {$_cpu = ($obj.Name -ireplace '\(r\)|\(tm\)', ' ').Split([char[]]$null, [StringSplitOptions]::RemoveEmptyEntries) -join ' '}
             $_cores = [Sys]::Cores()
             $_threads = [Environment]::ProcessorCount
         }
     }
 
-    if ($All -or $RAM) {
-        $bytes = [Sys]::RAM()
-        $_ram = & {[int64]$b=$args[0]; $u='B','KB','MB','GB'; $i=0
-            while ($b -gt 1kb -and $i -lt 3) {$b /= 1kb; $i++}
-            "{0:N1} $($u[$i])" -f $b
-        } $bytes
+    if ($all -or $RAM) {
+        $_ram = [int][Math]::Round([Sys]::RAM() / 1GB)
     }
 
-    if ($All -or $GPU) {
+    if ($all -or $GPU) {
         $_gpu = Get-CimInstance Win32_VideoController -EA 0 | ? {$_.ConfigManagerErrorCode -eq 0} | Select -ExpandProperty Caption -First 1
         if (!$_gpu) {
-            $_gpu = Get-PnpDevice -Class Display -EA 0 | ? {$_.FriendlyName -notmatch 'Microsoft|Basic'} | Select -First 1 -ExpandProperty FriendlyName
+            $_gpu = Get-PnpDevice -Class Display -EA 0 | ? {$_.FriendlyName -notlike '*Microsoft*' -and $_.FriendlyName -notlike '*Basic*'} | Select -First 1 -ExpandProperty FriendlyName
         }
     }
 
-    if ($All) {
+    if ($all) {
         "OS: $full"
         "Arch: $_arch"
         "VM: $(Test-VM)"
         "Laptop: $(Test-Laptop)"
         "CPU: $_cpu"
         "Cores: $_cores | Threads: $_threads"
-        "RAM: $_ram"
+        "RAM: $_ram GB"
         "GPU: $_gpu"
     } else {
         if ($OS) {$full}
@@ -128,11 +147,10 @@ function Get-UserPath {
     param (
         [string]$ID = 'B4BFCC3A-DB2C-424C-B029-7FE99A87C641',
         [IntPtr]$Token = -1,
-        [int]$Flags = 0x00008000
+        [int]$Flags = 0x00008000  # KF_FLAG_CREATE
     )
 
     $guid = [guid]::new($ID)
-    if (!$guid) {Write-Error "Invalid FolderID"}
 
     Add-Type @'
     using System;
@@ -149,49 +167,53 @@ function Get-UserPath {
 '@ *>$null
 
     $ptr = [IntPtr]::Zero
-    $res = [ShellDir]::SHGetKnownFolderPath($guid, $Flags, $Token, [ref]$ptr)
-
-    if ($res -eq 0 -and $ptr -ne [IntPtr]::Zero) {
-        $path = [Runtime.InteropServices.Marshal]::PtrToStringUni($ptr)
-        [Runtime.InteropServices.Marshal]::FreeCoTaskMem($ptr)
-        return $path
-    }
+    try {
+        $res = [ShellDir]::SHGetKnownFolderPath($guid, $Flags, $Token, [ref]$ptr)
+        if ($res -eq 0 -and $ptr -ne [IntPtr]::Zero) {
+            $path = [Runtime.InteropServices.Marshal]::PtrToStringUni($ptr)
+            return $path
+        }
+    } finally {[Runtime.InteropServices.Marshal]::FreeCoTaskMem($ptr)}
 }
 
 function Invoke-Profile {
     param (
         [scriptblock]$Action,
         [string]$Sid = $null,
-        [switch]$All
+        [switch]$all
     )
-    
-    if ($All -and (Test-Path 'Registry::HKU\AME_UserHive_Default')) {
-        @{RegKey = 'Registry::HKU\AME_UserHive_Default'; ProfileDir = $null} | % $Action
+
+    if ($all -and (Test-Path 'Registry::HKU\AME_UserHive_Default')) {
+        @{RegKey = 'Registry::HKU\AME_UserHive_Default'; ClassKey = $null; ProfileDir = $null; SID = $null} | % $Action
     }
 
-    $profs = Get-CimInstance Win32_UserProfile -EA 0
-    $users = gci "$env:SystemDrive\Users" -Directory -EA 0 | ? {$_.Name -notin 'Default','Public','All Users','Default User','WDAGUtilityAccount' -and $_.Name -notmatch '^defaultuser'}
-    
-    foreach ($user in $users) {
-        $dir = $user.FullName
-        $wp = $profs | ? {$_.LocalPath -eq $dir} | Select -First 1
-        
-        if (!$wp) {continue}
+    $profs = Get-CimInstance Win32_UserProfile -EA 0 | ? {!$_.Special -and $_.LocalPath -and (Test-Path $_.LocalPath)}
+    foreach ($wp in $profs) {
         if ($Sid -and $wp.SID -ne $Sid) {continue}
-        if (!$All -and !$wp.Loaded -and !$Sid) {continue}
+        if (!$all -and !$wp.Loaded -and !$Sid) {continue}
+        $dir = $wp.LocalPath
 
         if ($wp.Loaded) {
-            @{RegKey = "Registry::HKU\$($wp.SID)"; ProfileDir = $dir} | % $Action
-        } else {
+            $cls = if (Test-Path "Registry::HKU\$($wp.SID)_Classes") {"Registry::HKU\$($wp.SID)_Classes"} else {$null}
+            @{RegKey = "Registry::HKU\$($wp.SID)"; ClassKey = $cls; ProfileDir = $dir; SID = $wp.SID} | % $Action
+        } elseif (Test-Path "$dir\NTUSER.DAT") {
             $tag = 'TPL_' + [guid]::NewGuid().Guid.Substring(0, 8)
             reg load "HKU\$tag" "$dir\NTUSER.DAT" *>$null
-            
             if ($LASTEXITCODE -eq 0) {
+                $usrcls = "$dir\AppData\Local\Microsoft\Windows\UsrClass.dat"
+                $clstag = "${tag}_Classes"
+                $cloaded = $false
+                if ($all -and (Test-Path $usrcls)) {
+                    reg load "HKU\$clstag" $usrcls *>$null
+                    $cloaded = $LASTEXITCODE -eq 0
+                }
                 try {
-                    @{RegKey = "Registry::HKU\$tag"; ProfileDir = $dir} | % $Action
+                    $cls = if ($cloaded) {"Registry::HKU\$clstag"} else {$null}
+                    @{RegKey = "Registry::HKU\$tag"; ClassKey = $cls; ProfileDir = $dir; SID = $wp.SID} | % $Action
                 } finally {
                     [GC]::Collect()
                     [GC]::WaitForPendingFinalizers()
+                    if ($cloaded) {reg unload "HKU\$clstag" *>$null}
                     reg unload "HKU\$tag" *>$null
                 }
             }
@@ -200,39 +222,52 @@ function Invoke-Profile {
 }
 
 function Test-VM {
-    Add-Type @"
+    Add-Type @'
     using System; using System.Runtime.InteropServices; using System.Text;
     public static class SysHw {
         [DllImport("kernel32.dll")] public static extern uint GetSystemFirmwareTable(uint p, uint i, IntPtr b, uint s);
         public static string[] GetStrings() {
             uint s = GetSystemFirmwareTable(0x52534D42, 0, IntPtr.Zero, 0);
-            if (s == 0) return new string[] {"", ""};
+            if (s < 8 || s > int.MaxValue) return new string[] {"", ""};
             IntPtr b = Marshal.AllocHGlobal((int)s);
             try {
-                GetSystemFirmwareTable(0x52534D42, 0, b, s); byte[] d = new byte[s]; Marshal.Copy(b, d, 0, (int)s);
-                for (int i = 0; i < s;) {
-                    if (d[i] == 1 && i + 5 < s) return new string[] {GetString(d, i + d[i+1], d[i+4]), GetString(d, i + d[i+1], d[i+5])};
-                    i += d[i+1]; while (i < s - 1 && (d[i] != 0 || d[i+1] != 0)) i++; i += 2;
+                if (GetSystemFirmwareTable(0x52534D42, 0, b, s) != s) return new string[] {"", ""};
+                byte[] d = new byte[s]; Marshal.Copy(b, d, 0, (int)s);
+                uint size = BitConverter.ToUInt32(d, 4);
+                if (size > s - 8) return new string[] {"", ""};
+                int end = 8 + (int)size;
+                for (int i = 8; i < end;) {
+                    if (end - i < 4) break;
+                    int length = d[i+1];
+                    if (length < 4 || length > end - i) break;
+                    int start = i + length, stop = start;
+                    while (stop < end - 1 && (d[stop] != 0 || d[stop+1] != 0)) stop++;
+                    if (stop >= end - 1 || d[i] == 127) break;
+                    if (d[i] == 1) {
+                        if (length < 8) break;
+                        return new string[] {GetString(d, start, stop, d[i+4]), GetString(d, start, stop, d[i+5])};
+                    }
+                    i = stop + 2;
                 }
             } finally {Marshal.FreeHGlobal(b);} return new string[] {"", ""};
         }
-        private static string GetString(byte[] d, int s, int t) {
+        private static string GetString(byte[] d, int s, int end, int t) {
             if (t == 0) return ""; int c = 1, i = s;
-            while (i < d.Length && c <= t) {
-                int e = i; while (e < d.Length && d[e] != 0) e++;
+            while (i < end && d[i] != 0) {
+                int e = i; while (e < end && d[e] != 0) e++;
                 if (c == t) return Encoding.ASCII.GetString(d, i, e - i);
                 i = e + 1; c++;
             } return "";
         }
     }
-"@ *>$null
+'@ *>$null
 
     $data = [SysHw]::GetStrings()
     $list = @('QEMU', 'KVM', 'VirtualBox', 'VBox', 'VMware', 'Parallels', 'Bochs', 'Xen', 'Virtio', 'Red Hat')
     $found = $false
-    foreach ($item in $list) {if ($data[0] -match $item -or $data[1] -match $item) {$found = $true; break}}
+    foreach ($item in $list) {if ($data[0] -like "*$item*" -or $data[1] -like "*$item*") {$found = $true; break}}
     $info = (Get-CimInstance -ClassName CIM_ComputerSystem -EA 0).Model
-    return ($found -or ($info -match 'Virtual'))
+    return ($found -or ($info -like '*Virtual*'))
 }
 
 function Test-Internet {
@@ -242,22 +277,25 @@ function Test-Internet {
 
     foreach ($a in $addr) {
         $tcp = [Net.Sockets.TcpClient]::new()
+        $handle = $null
         try {
             $connect = $tcp.BeginConnect($a, $port, $null, $null)
-            if ($connect.AsyncWaitHandle.WaitOne($timeout)) {
+            $handle = $connect.AsyncWaitHandle
+            if ($handle.WaitOne($timeout)) {
                 $tcp.EndConnect($connect)
-                $tcp.Close()
                 return $true
             }
-        } catch {}
-        $tcp.Close()
+        } catch {} finally {
+            try {$tcp.Close()} finally {if ($handle) {$handle.Dispose()}}
+        }
     }
     return $false
 }
 
 function MessageBox {
     param (
-        [string]$Message,
+        [string]$EN,
+        [string]$RU,
         [string]$Title,
         [ValidateSet('Error', 'Warning', 'Information', 'Question')]
         [string]$Type = 'Warning',
@@ -269,6 +307,9 @@ function MessageBox {
     using System.Runtime.InteropServices;
 
     public static class UIMsg {
+        [DllImport("kernel32.dll")]
+        public static extern ushort GetUserDefaultUILanguage();
+
         [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         static extern int MessageBoxW(IntPtr hWnd, string text, string caption, uint type);
         [DllImport("user32.dll")]
@@ -296,7 +337,11 @@ function MessageBox {
     }
 '@ *>$null
 
-    $res = [UIMsg]::Show($Message, $Title, $Type, $YesNo.IsPresent)
+    $lang = [UIMsg]::GetUserDefaultUILanguage()
+    $msg = if ($lang -eq 1049 -and $RU) {$RU} else {$EN}
+    if (!$Title) {$Title = if ($lang -eq 1049) {[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('0JLQvdC40LzQsNC90LjQtSE='))} else {'Attention!'}}
+
+    $res = [UIMsg]::Show($msg, $Title, $Type, $YesNo.IsPresent)
     if ($YesNo) {return ($res -eq 6)}
 }
 
@@ -306,18 +351,33 @@ function CpuInstructions {
         [switch]$Best
     )
 
+    if ((Get-Specs -Arch) -eq 'arm64') {
+        if ($Best) {return 'None'}
+        if ($Table) {
+            @('SSE3', 'SSE4', 'AVX', 'AVX2') | % {[PSCustomObject]@{Architecture = $_; Supported = 'No'}}
+        }
+        return
+    }
+
     # === CPUID/XGETBV ===
-    Add-Type @"
+    Add-Type @'
     using System;
+    using System.ComponentModel;
     using System.Runtime.InteropServices;
 
     public static class CpuId {
         [DllImport("kernel32.dll", SetLastError=true)]
         private static extern IntPtr VirtualAlloc(IntPtr lpAddress, UIntPtr dwSize, uint flAllocationType, uint flProtect);
+        [DllImport("kernel32.dll", SetLastError=true)]
+        private static extern bool VirtualProtect(IntPtr lpAddress, UIntPtr dwSize, uint flNewProtect, out uint lpflOldProtect);
+        [DllImport("kernel32.dll", SetLastError=true)]
+        private static extern bool VirtualFree(IntPtr lpAddress, UIntPtr dwSize, uint dwFreeType);
 
         private const uint MEM_COMMIT = 0x1000;
         private const uint MEM_RESERVE = 0x2000;
-        private const uint PAGE_EXECUTE_READWRITE = 0x40;
+        private const uint MEM_RELEASE = 0x8000;
+        private const uint PAGE_READWRITE = 0x04;
+        private const uint PAGE_EXECUTE_READ = 0x20;
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate void IdFn(int eax, int ecx, IntPtr pOut);
@@ -327,6 +387,19 @@ function CpuInstructions {
 
         private static readonly IdFn _id;
         private static readonly XcrFn _xcr;
+
+        private static IntPtr AllocCode(byte[] code) {
+            IntPtr p = VirtualAlloc(IntPtr.Zero, new UIntPtr((uint)code.Length), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+            if (p == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+            Marshal.Copy(code, 0, p, code.Length);
+            uint old;
+            if (!VirtualProtect(p, new UIntPtr((uint)code.Length), PAGE_EXECUTE_READ, out old)) {
+                int err = Marshal.GetLastWin32Error();
+                VirtualFree(p, UIntPtr.Zero, MEM_RELEASE);
+                throw new Win32Exception(err);
+            }
+            return p;
+        }
 
         static CpuId() {
             byte[] codeId;
@@ -346,27 +419,29 @@ function CpuInstructions {
             }
             else {
                 codeId = new byte[] {
-                    0x55, 0x8B, 0xEC, 0x53,
+                    0x55, 0x8B, 0xEC, 0x53, 0x56,
                     0x8B, 0x45, 0x08, 0x8B, 0x4D, 0x0C,
                     0x0F, 0xA2, 0x8B, 0x75, 0x10,
                     0x89, 0x06, 0x89, 0x5E, 0x04,
                     0x89, 0x4E, 0x08, 0x89, 0x56, 0x0C,
-                    0x5B, 0x8B, 0xE5, 0x5D, 0xC3
+                    0x5E, 0x5B, 0x8B, 0xE5, 0x5D, 0xC3
                 };
                 codeXcr = new byte[] {
                     0x31, 0xC9, 0x0F, 0x01, 0xD0, 0xC3
                 };
             }
 
-            IntPtr p1 = VirtualAlloc(IntPtr.Zero, new UIntPtr((uint)codeId.Length),
-                                     MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
-            Marshal.Copy(codeId, 0, p1, codeId.Length);
-            _id = (IdFn)Marshal.GetDelegateForFunctionPointer(p1, typeof(IdFn));
-
-            IntPtr p2 = VirtualAlloc(IntPtr.Zero, new UIntPtr((uint)codeXcr.Length),
-                                     MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
-            Marshal.Copy(codeXcr, 0, p2, codeXcr.Length);
-            _xcr = (XcrFn)Marshal.GetDelegateForFunctionPointer(p2, typeof(XcrFn));
+            IntPtr p1 = AllocCode(codeId);
+            IntPtr p2 = IntPtr.Zero;
+            try {
+                p2 = AllocCode(codeXcr);
+                _id = (IdFn)Marshal.GetDelegateForFunctionPointer(p1, typeof(IdFn));
+                _xcr = (XcrFn)Marshal.GetDelegateForFunctionPointer(p2, typeof(XcrFn));
+            } catch {
+                if (p2 != IntPtr.Zero) VirtualFree(p2, UIntPtr.Zero, MEM_RELEASE);
+                VirtualFree(p1, UIntPtr.Zero, MEM_RELEASE);
+                throw;
+            }
         }
 
         public static int[] Id(int eax, int ecx) {
@@ -381,7 +456,7 @@ function CpuInstructions {
             return _xcr();
         }
     }
-"@ *>$null
+'@ *>$null
 
     # === Logic ===
     $id0 = [CpuId]::Id(0,0)
@@ -442,6 +517,7 @@ function ParseGit {
     $base = "https://api.github.com/repos/$Repo/releases"
     if ($Latest -and !$Tag) {$url = "$base/latest"}
     elseif ($Tag) {$url = "$base/tags/$Tag"}
+    elseif ($Limit -gt 0) {$url = "$base`?per_page=$Limit"}
     else {$url = $base}
 
     $hdr = @{'User-Agent' = 'PowerShell'}
@@ -467,11 +543,11 @@ function ParseGit {
 
 function Test-Laptop {
     $chassis = (Get-CimInstance -ClassName Win32_SystemEnclosure -EA 0).ChassisTypes
-    if ($chassis -match '^(8|9|10|11|12|14|18|21|30|31|32)$') {return $true}
-    if ($chassis -match '^(3|4|5|6|7|13|35)$') {return $false}
+    if ($chassis | ? {$_ -in 8, 9, 10, 11, 12, 14, 18, 21, 30, 31, 32}) {return $true}
+    if ($chassis | ? {$_ -in 3, 4, 5, 6, 7, 13, 35}) {return $false}
 
-    if ($chassis -match '^(1|2)$') {
-        if ((Get-CimInstance -ClassName Win32_ComputerSystem -EA 0).PCSystemType -match '^(2|8)$') {return $true}
+    if ($chassis | ? {$_ -in 1, 2}) {
+        if ((Get-CimInstance -ClassName Win32_ComputerSystem -EA 0).PCSystemType -in 2, 8) {return $true}
     }
 
     return [bool](Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorBasicDisplayParams -EA 0)

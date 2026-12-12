@@ -20,6 +20,20 @@ $script:types = @{
     QWORD = 'QWord'; REG_QWORD = 'QWord'; '11' = 'QWord'
 }
 
+function Resolve-RegPath {
+    param ([string]$Path)
+
+    if (!$Path) {return $null}
+    if ($Path.StartsWith('Registry::', 'OrdinalIgnoreCase')) {$Path = $Path.Substring(10)}
+    $Path = $Path.Replace('/', '\')
+    $sep = $Path.IndexOfAny([char[]]':\')
+    if ($sep -lt 0) {return [pscustomobject]@{Entry = $script:hives[$Path.ToUpperInvariant()]; Sub = ''}}
+
+    $entry = $script:hives[$Path.Substring(0, $sep).ToUpperInvariant()]
+    $sub = $Path.Substring($sep + 1).TrimStart(':').Trim('\')
+    return [pscustomobject]@{Entry = $entry; Sub = $sub}
+}
+
 function Edit-Registry {
     [CmdletBinding(SupportsShouldProcess, DefaultParameterSetName = 'Set')]
     param (
@@ -28,15 +42,15 @@ function Edit-Registry {
         [Parameter(ParameterSetName = 'Remove', Position = 1)][AllowEmptyString()][string]$Name,
         [Parameter(ParameterSetName = 'Set')][string]$Type = 'String',
         [Parameter(ParameterSetName = 'Set', Position = 2)][AllowNull()]$Value,
-        [Parameter(ParameterSetName = 'Remove')][switch]$Remove
+        [Parameter(ParameterSetName = 'Remove')][switch]$Remove,
+        [switch]$NoDefault
     )
 
     process {
-        $Path = ($Path -replace '^(?i)Registry::', '').Replace('/', '\')
-        $parts = $Path -split '[:\\/]+', 2
-        $rootkey = [string]$parts[0].ToUpperInvariant()
-        $entry = $script:hives[$rootkey]
-        $sub = if ($parts.Count -gt 1) {$parts[1].Trim('\').Replace('/', '\')} else {''}
+        if (!$PSBoundParameters.ContainsKey('ErrorAction')) {$ErrorActionPreference = $PSCmdlet.GetVariableValue('ErrorActionPreference')}
+        $resolved = Resolve-RegPath $Path
+        $entry = $resolved.Entry
+        $sub = $resolved.Sub
 
         if (!$entry -or !$sub) {Write-Error 'ERROR: Invalid key name.'; return}
 
@@ -44,7 +58,7 @@ function Edit-Registry {
         $target = if (!$PSBoundParameters.ContainsKey('name')) {$Path} elseif ($Name -eq '') {"$Path\(Default)"} else {"$Path\$Name"}
 
         $sync = $false; $syncsub = $null
-        if ($rootkey -eq 'HKCU' -or $rootkey -eq 'HKEY_CURRENT_USER') {
+        if ($entry.Name -eq 'HKCU' -and !$NoDefault) {
             $probe = [Microsoft.Win32.Registry]::Users.OpenSubKey('AME_UserHive_Default')
             if ($probe) {
                 $sync = $true
@@ -58,8 +72,10 @@ function Edit-Registry {
         if ($Remove) {
             if (!$PSBoundParameters.ContainsKey('name')) {
                 if ($PSCmdlet.ShouldProcess($Path)) {
-                    try {$root.DeleteSubKeyTree($sub, $false)} catch {}
-                    if ($sync) {try {$syncroot.DeleteSubKeyTree($syncsub, $false)} catch {}}
+                    try {
+                        $root.DeleteSubKeyTree($sub, $false)
+                        if ($sync) {$syncroot.DeleteSubKeyTree($syncsub, $false)}
+                    } catch {Write-Error $_.Exception.Message}
                 }
                 return
             }
@@ -95,42 +111,67 @@ function Edit-Registry {
                 $kind = [Microsoft.Win32.RegistryValueKind]::Binary
                 if ($null -eq $Value) {$data = [byte[]]@()}
                 elseif ($Value -is [byte[]]) {$data = $Value}
-                elseif ($Value -is [string]) {
+                else {
                     $list = [Collections.Generic.List[byte]]::new()
-                    foreach ($item in ($Value -split '[,\s;:\-]+' | ? {$_})) {
-                        $hex = $item -replace '^(?i)\+?0x', ''
-                        if ($hex -notmatch '^[0-9a-fA-F]+$') {$msg = 'ERROR: Invalid syntax. Specify valid hex value.'; break}
-                        if ($hex.Length % 2) {$hex = '0' + $hex}
-                        for ($i = 0; $i -lt $hex.Length; $i += 2) {$list.Add([Convert]::ToByte($hex.Substring($i, 2), 16))}
+                    foreach ($item in @($Value)) {
+                        if ($null -eq $item) {$msg = 'ERROR: Invalid syntax. Specify valid binary data.'; break}
+                        if ($item -is [bool] -or $item -is [byte]) {$list.Add([byte]$item); continue}
+                        if ($item -is [string]) {
+                            $text = $item.Replace(',', ' ').Replace(';', ' ').Replace(':', ' ')
+                            foreach ($token in $text.Split([char[]]$null, [StringSplitOptions]::RemoveEmptyEntries)) {
+                                if ($token.StartsWith('-')) {$msg = 'ERROR: Invalid syntax. Specify valid hex value.'; break}
+                                foreach ($hex in $token.Split('-')) {
+                                    if ($hex.StartsWith('+0x', 'OrdinalIgnoreCase')) {$hex = $hex.Substring(3)}
+                                    elseif ($hex.StartsWith('0x', 'OrdinalIgnoreCase')) {$hex = $hex.Substring(2)}
+                                    if (!$hex -or $hex.Trim('0123456789abcdefABCDEF')) {$msg = 'ERROR: Invalid syntax. Specify valid hex value.'; break}
+                                    if ($hex.Length % 2) {$hex = '0' + $hex}
+                                    for ($i = 0; $i -lt $hex.Length; $i += 2) {$list.Add([Convert]::ToByte($hex.Substring($i, 2), 16))}
+                                }
+                                if ($msg) {break}
+                            }
+                        } else {
+                            $n = [decimal]0
+                            $text = [Convert]::ToString($item, [Globalization.CultureInfo]::InvariantCulture).Trim()
+                            if (![decimal]::TryParse($text, 'AllowLeadingSign', [Globalization.CultureInfo]::InvariantCulture, [ref]$n) -or
+                                $n -lt 0 -or $n -gt 255) {$msg = 'ERROR: Invalid syntax. Specify valid byte value.'}
+                            else {$list.Add([byte]$n)}
+                        }
+                        if ($msg) {break}
                     }
                     if (!$msg) {$data = $list.ToArray()}
                 }
-                elseif ($Value -is [Collections.IEnumerable]) {
-                    $list = [Collections.Generic.List[byte]]::new()
-                    try {foreach ($item in $Value) {$list.Add([byte]$item)}; $data = $list.ToArray()}
-                    catch {$msg = 'ERROR: Invalid syntax. Specify valid binary data.'}
-                }
-                else {try {$data = [byte[]]@([byte]$Value)} catch {$msg = 'ERROR: Invalid syntax. Specify valid byte value.'}}
             }
 
             default {
                 $isq = $typename -eq 'QWord'
                 $kind = if ($isq) {[Microsoft.Win32.RegistryValueKind]::QWord} else {[Microsoft.Win32.RegistryValueKind]::DWord}
-                $text = if ($null -eq $Value) {'0'} else {([string]$Value).Trim()}
+                $text = if ($null -eq $Value) {'0'} elseif ($Value -is [bool]) {[string][int]$Value} else {[Convert]::ToString($Value, [Globalization.CultureInfo]::InvariantCulture).Trim()}
                 if (!$text) {$text = '0'}
 
+                $n = [uint64]0
+                $sign = $text[0]
+                $hex = if ($sign -eq '+' -or $sign -eq '-') {$text.Substring(1)} else {$text}
+
                 try {
-                    if ($text -match '^([+-]?)0x([0-9a-fA-F]+)$') {
-                        $n = [Convert]::ToUInt64($matches[2], 16)
-                        if ($matches[1] -eq '-') {
+                    if ($hex.StartsWith('0x', 'OrdinalIgnoreCase')) {
+                        $body = $hex.Substring(2)
+                        if (!$body -or $body.Trim('0123456789abcdefABCDEF') -or ![uint64]::TryParse($body, 'AllowHexSpecifier', $null, [ref]$n)) {
+                            $msg = 'ERROR: Invalid syntax. Specify valid numeric value.'
+                        } elseif ($sign -eq '-') {
                             if ($isq) {$data = if ($n -eq [uint64]9223372036854775808) {[int64]::MinValue} else {-[int64]$n}}
                             else {$data = if ($n -eq [uint64]2147483648) {[int32]::MinValue} else {[int32](-[int64]$n)}}
                         } elseif ($isq) {$data = [BitConverter]::ToInt64([BitConverter]::GetBytes($n), 0)}
                         else {$data = [BitConverter]::ToInt32([BitConverter]::GetBytes([uint32]$n), 0)}
-                    } elseif ($text.StartsWith('-')) {
-                        if ($isq) {$data = [int64]$text} else {$data = [int32]$text}
-                    } elseif ($isq) {$data = [BitConverter]::ToInt64([BitConverter]::GetBytes([uint64]$text), 0)}
-                    else {$data = [BitConverter]::ToInt32([BitConverter]::GetBytes([uint32]$text), 0)}
+                    } else {
+                        $n = [decimal]0
+                        $min = if ($isq) {[decimal][int64]::MinValue} else {[decimal][int32]::MinValue}
+                        $max = if ($isq) {[decimal][uint64]::MaxValue} else {[decimal][uint32]::MaxValue}
+                        if (![decimal]::TryParse($text, 'AllowLeadingSign', [Globalization.CultureInfo]::InvariantCulture, [ref]$n) -or
+                            $n -lt $min -or $n -gt $max) {$msg = 'ERROR: Invalid syntax. Specify valid numeric value.'}
+                        elseif ($n -lt 0) {$data = if ($isq) {[int64]$n} else {[int32]$n}}
+                        elseif ($isq) {$data = [BitConverter]::ToInt64([BitConverter]::GetBytes([uint64]$n), 0)}
+                        else {$data = [BitConverter]::ToInt32([BitConverter]::GetBytes([uint32]$n), 0)}
+                    }
                 } catch {$msg = 'ERROR: Invalid syntax. Specify valid numeric value.'}
             }
         }
@@ -164,11 +205,9 @@ function Export-RegState {
     $output = [ordered]@{}
 
     foreach ($p in $Path) {
-        $clean = ($p -replace '^(?i)Registry::', '').Replace('/', '\')
-        $parts = $clean -split '[:\\/]+', 2
-        $rootkey = [string]$parts[0].ToUpperInvariant()
-        $entry = $script:hives[$rootkey]
-        $sub = if ($parts.Count -gt 1) {$parts[1].Trim('\').Replace('/', '\')} else {''}
+        $resolved = Resolve-RegPath $p
+        $entry = $resolved.Entry
+        $sub = $resolved.Sub
 
         if (!$entry -or !$sub) {continue}
         $handle = $entry.Root.OpenSubKey($sub, $false)
@@ -179,37 +218,39 @@ function Export-RegState {
         $stack = [Collections.Generic.Stack[object]]::new()
         $stack.Push([pscustomobject]@{Key = $handle; Data = $data})
 
-        while ($stack.Count -gt 0) {
-            $node = $stack.Pop()
-            $values = [Collections.Generic.List[object]]::new()
-            $keys = [Collections.Generic.List[object]]::new()
+        try {
+            while ($stack.Count -gt 0) {
+                $node = $stack.Pop()
+                $values = [Collections.Generic.List[object]]::new()
+                $keys = [Collections.Generic.List[object]]::new()
 
-            try {
-                foreach ($regval in ($node.Key.GetValueNames() | Sort-Object)) {
-                    $kind = $node.Key.GetValueKind($regval).ToString()
-                    $Value = $node.Key.GetValue($regval, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+                try {
+                    foreach ($regval in ($node.Key.GetValueNames() | Sort-Object)) {
+                        $kind = $node.Key.GetValueKind($regval).ToString()
+                        $Value = $node.Key.GetValue($regval, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
 
-                    switch ($kind) {
-                        'Binary' {$Value = [byte[]]$Value}
-                        'MultiString' {$Value = [string[]]$Value}
-                        'DWord' {$Value = [BitConverter]::ToUInt32([BitConverter]::GetBytes([int]$Value), 0).ToString([Globalization.CultureInfo]::InvariantCulture)}
-                        'QWord' {$Value = [BitConverter]::ToUInt64([BitConverter]::GetBytes([long]$Value), 0).ToString([Globalization.CultureInfo]::InvariantCulture)}
+                        switch ($kind) {
+                            'Binary' {$Value = [byte[]]$Value}
+                            'MultiString' {$Value = [string[]]$Value}
+                            'DWord' {$Value = [BitConverter]::ToUInt32([BitConverter]::GetBytes([int]$Value), 0).ToString([Globalization.CultureInfo]::InvariantCulture)}
+                            'QWord' {$Value = [BitConverter]::ToUInt64([BitConverter]::GetBytes([long]$Value), 0).ToString([Globalization.CultureInfo]::InvariantCulture)}
+                        }
+
+                        $values.Add([pscustomobject]@{Name = $regval; Type = $kind; Value = $Value})
                     }
 
-                    $values.Add([pscustomobject]@{Name = $regval; Type = $kind; Value = $Value})
-                }
+                    foreach ($item in ($node.Key.GetSubKeyNames() | Sort-Object)) {
+                        $child = $node.Key.OpenSubKey($item, $false)
+                        if (!$child) {continue}
+                        $childdata = [ordered]@{Values = @(); Keys = @()}
+                        $keys.Add([pscustomobject]@{Name = $item; Data = $childdata})
+                        $stack.Push([pscustomobject]@{Key = $child; Data = $childdata})
+                    }
 
-                foreach ($item in ($node.Key.GetSubKeyNames() | Sort-Object)) {
-                    $child = $node.Key.OpenSubKey($item, $false)
-                    if (!$child) {continue}
-                    $childdata = [ordered]@{Values = @(); Keys = @()}
-                    $keys.Add([pscustomobject]@{Name = $item; Data = $childdata})
-                    $stack.Push([pscustomobject]@{Key = $child; Data = $childdata})
-                }
-
-                $node.Data.Values = $values.ToArray(); $node.Data.Keys = $keys.ToArray()
-            } finally {$node.Key.Dispose()}
-        }
+                    $node.Data.Values = $values.ToArray(); $node.Data.Keys = $keys.ToArray()
+                } finally {$node.Key.Dispose()}
+            }
+        } finally {while ($stack.Count -gt 0) {$stack.Pop().Key.Dispose()}}
 
         $output[$fullpath] = $data
     }
@@ -226,7 +267,7 @@ function Import-RegState {
 
     if (!(Test-Path $JsonPath)) {Write-Host "Backup not found: $JsonPath" -F Red; return}
 
-    $backup = Get-Content -Path $JsonPath -Encoding UTF8 -Raw | ConvertFrom-Json -EA 1
+    $backup = Get-Content -Path $JsonPath -Encoding UTF8 -Raw -EA 1 | ConvertFrom-Json -EA 1
     $stack = [Collections.Generic.Stack[object]]::new()
 
     if ($backup.PSObject.Properties['Path'] -and $backup.PSObject.Properties['Data']) {
@@ -237,11 +278,9 @@ function Import-RegState {
 
     while ($stack.Count -gt 0) {
         $node = $stack.Pop()
-        $clean = ([string]$node.Path -replace '^(?i)Registry::', '').Replace('/', '\')
-        $parts = $clean -split '[:\\/]+', 2
-        $rootkey = [string]$parts[0].ToUpperInvariant()
-        $entry = $script:hives[$rootkey]
-        $sub = if ($parts.Count -gt 1) {$parts[1].Trim('\').Replace('/', '\')} else {''}
+        $resolved = Resolve-RegPath ([string]$node.Path)
+        $entry = $resolved.Entry
+        $sub = $resolved.Sub
 
         if (!$entry -or !$sub) {Write-Error 'Invalid registry key path.'; return}
 
@@ -261,9 +300,10 @@ function Import-RegState {
         }
 
         $handle = $entry.Root.OpenSubKey($sub, $true)
-        foreach ($item in $handle.GetSubKeyNames()) {if (!$keys.ContainsKey($item)) {Edit-Registry -Path "$Path\$item" -Remove}}
-        foreach ($regval in $handle.GetValueNames()) {if (!$values.ContainsKey($regval)) {Edit-Registry -Path $Path -Name $regval -Remove}}
-        $handle.Dispose()
+        try {
+            foreach ($item in $handle.GetSubKeyNames()) {if (!$keys.ContainsKey($item)) {Edit-Registry -Path "$Path\$item" -Remove}}
+            foreach ($regval in $handle.GetValueNames()) {if (!$values.ContainsKey($regval)) {Edit-Registry -Path $Path -Name $regval -Remove}}
+        } finally {$handle.Dispose()}
 
         foreach ($regval in ($values.Keys | Sort-Object)) {
             $Type = [string]$values[$regval].Type

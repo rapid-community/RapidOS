@@ -13,5 +13,5 @@ actions:
           'Microsoft.Office.PowerPoint',
           'Microsoft.Office.Word',
           'Microsoft.OutlookForWindows',
-          'OutlookPWA'
+          '*OutlookPWA*'
         )

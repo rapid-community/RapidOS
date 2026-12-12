@@ -6,6 +6,7 @@ actions:
       exe: 'netsh'
       args: 'int ip reset'
       showOutput: false
+      ignoreErrors: true
 
   # === Reset Winsock settings ===
   - !run:

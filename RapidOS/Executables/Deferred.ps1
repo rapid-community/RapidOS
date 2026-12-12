@@ -18,7 +18,7 @@ Add-Type @'
     using System.Runtime.InteropServices;
 
     public static class Deferred {
-        [DllImport("user32.dll")] public static extern bool ShutdownBlockReasonCreate(IntPtr hWnd, string reason);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool ShutdownBlockReasonCreate(IntPtr hWnd, string reason);
         [DllImport("user32.dll")] public static extern bool ShutdownBlockReasonDestroy(IntPtr hWnd);
         [DllImport("dwmapi.dll", PreserveSig = true)] public static extern int DwmSetWindowAttribute(IntPtr hWnd, int attr, ref int value, int size);
     }
@@ -40,21 +40,27 @@ $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
 $script:ready = $false
 function Get-Flag {param ([string]$path, [string]$name) (Get-ItemProperty $path -Name $name -EA 0).$name}
 function Test-Done {param ([string]$name) (Get-ItemProperty $state -Name $name -EA 0).$name -eq 1}
-function Set-Done {param ([string]$name) Edit-Registry -Path $state -Name $name -Type DWord -Value 1}
+function Set-Done {param ([string]$name) Edit-Registry -Path $state -Name $name -Type DWord -Value 1 -NoDefault}
 
-$pending = $false
+$run = Get-Flag $base 'RunId'
+if ($run -and (Get-ItemProperty $state -Name 'RunId' -EA 0).RunId -ne $run) {
+    Edit-Registry -Path $state -Remove -NoDefault
+    Edit-Registry -Path $state -Name 'RunId' -Value $run -NoDefault
+}
+
+$pending = [bool](Get-Flag $base 'Defender')
 foreach ($item in 'Theme', 'ClassicContextMenu', 'StartMenu', 'Taskbar', 'TaskManager') {
     if ((Get-Flag $base $item) -and !(Test-Done $item)) {$pending = $true; break}
 }
 if (!$pending) {
-    foreach ($item in 'Brave', 'Chrome', 'Firefox', 'Thorium') {
+    foreach ($item in 'Brave', 'Chrome', 'Firefox', 'Helium') {
         if ((Get-Flag $browser $item) -and !(Test-Done $item)) {$pending = $true; break}
     }
 }
 if (!$pending) {return}
 
-$logs = "$env:SystemRoot\RapidScripts\Deferred"
-$dir = "$logs\" + (Get-Date -Format 'yyyy-MM-dd_HH-mm-ss')
+$logs = "$env:ProgramData\RapidOS\Deferred"
+$dir = "$logs\$(Get-Date -Format 'yyyy-MM-dd_HH-mm-ss')"
 mkdir $dir -Force *>$null
 Start-Transcript -Path "$dir\$env:USERNAME.log" -Append -Force *>$null
 
@@ -79,12 +85,14 @@ function Run-Deferred {
     $shell = "$root\Shell.ps1"
     $software = "$root\Software.ps1"
 
-    # === Browsers ===
+    # ==============================
+    # Browsers
+    # ==============================
     $apps = @(
-        @{Name = 'Brave'; Args = @('/silent', '/install'); Ext = 'exe'; Optimize = $true}
-        @{Name = 'Chrome'; Args = @('/qn'); Ext = 'msi'; Optimize = $true}
-        @{Name = 'Firefox'; Args = @('/S', '/ALLUSERS=1'); Ext = 'exe'; Optimize = $true}
-        @{Name = 'Thorium'; Args = @('--silent', '--do-not-launch-chrome', '--system-level'); Ext = 'exe'; Optimize = $false}
+        @{Name = 'Brave'; Args = @('/silent', '/install'); Ext = 'exe'; Optimize = $true; Path = @('BraveSoftware\Brave-Browser\Application\brave.exe')}
+        @{Name = 'Chrome'; Args = @('/qn'); Ext = 'msi'; Optimize = $true; Path = @('Google\Chrome\Application\chrome.exe')}
+        @{Name = 'Firefox'; Args = @('/S', '/ALLUSERS=1'); Ext = 'exe'; Optimize = $true; Path = @('Mozilla Firefox\firefox.exe')}
+        @{Name = 'Helium'; Args = @('/S', '/SYSTEM'); Ext = 'exe'; Optimize = $false; Path = @('imput\Helium\Application\chrome.exe')}
     )
 
     foreach ($item in $apps) {
@@ -94,16 +102,38 @@ function Run-Deferred {
         if ($admin) {
             $data = gci "$env:SystemRoot\RapidScripts\Deferred" -Filter "*$($item.Name)*.$($item.Ext)" -EA 0 | Sort-Object LastWriteTime -Descending | Select -First 1
             if ($data) {
-                if ($item.Args.Count -gt 0) {Start-Process -FilePath $data.FullName -ArgumentList $item.Args -Wait -WindowStyle Hidden}
-                else {Start-Process -FilePath $data.FullName -Wait -WindowStyle Hidden}
+                if ($item.Ext -eq 'msi') {$proc = Start-Process msiexec.exe -ArgumentList "/i `"$($data.FullName)`" /qn /norestart" -PassThru -Wait -Win 1}
+                else {$proc = Start-Process -FilePath $data.FullName -ArgumentList $item.Args -PassThru -Wait -Win 1}
+                if (!$proc -or $null -eq $proc.ExitCode -or
+                    ($item.Ext -eq 'msi' -and $proc.ExitCode -notin 0, 1638, 3010) -or
+                    ($item.Ext -ne 'msi' -and $proc.ExitCode -notin 0, 3010)) {
+                    Write-Warning "$($item.Name) setup failed; left pending."
+                    continue
+                }
             }
         }
 
-        if ($item.Optimize) {& $software -Software "Optimize-$($item.Name)"}
+        $exe = $null
+        foreach ($path in $env:LOCALAPPDATA, $env:ProgramFiles, ${env:ProgramFiles(x86)}) {
+            foreach ($entry in $item.Path) {if (Test-Path "$path\$entry") {$exe = "$path\$entry"; break}}
+            if ($exe) {break}
+        }
+        if (!$exe) {
+            Write-Warning "$($item.Name) not installed; left pending."
+            continue
+        }
+
+        if ($item.Optimize) {
+            $global:LASTEXITCODE = $null
+            & $software -Software "Optimize-$($item.Name)"
+            if ($LASTEXITCODE -ne 0) {Write-Warning "$($item.Name) optimization failed; left pending."; continue}
+        }
         Set-Done $item.Name
     }
 
-    # === Theme ===
+    # ==============================
+    # Theme
+    # ==============================
     if ((Get-Flag $base 'Theme') -and !(Test-Done 'Theme')) {
         Set-Status 'Applying RapidOS theme...' 'Updating wallpapers' 25
 
@@ -113,8 +143,9 @@ function Run-Deferred {
         & $shell -Theme $theme -Lockscreen $lockscreen
 
         $themes = "$env:APPDATA\Microsoft\Windows\Themes"
+        mkdir $themes -Force *>$null
         copy $wallpaper "$themes\TranscodedWallpaper" -Force
-        del "$themes\CachedFiles\*.*" -Force -EA 0
+        del "$themes\CachedFiles\*" -Force -EA 0
         
         Edit-Registry -Path 'HKCU\Control Panel\Desktop' -Name 'Wallpaper' -Value $wallpaper
         Edit-Registry -Path 'HKCU\Control Panel\Desktop' -Name 'WallpaperStyle' -Value '10'
@@ -126,14 +157,18 @@ function Run-Deferred {
         Set-Done 'Theme'
     }
 
-    # === Context menu ===
+    # ==============================
+    # Context menu
+    # ==============================
     if ((Get-Flag $base 'ClassicContextMenu') -and !(Test-Done 'ClassicContextMenu')) {
         Set-Status 'Applying classic context menu...' 'Updating explorer settings' 38
         Edit-Registry -Path 'HKCU\SOFTWARE\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32' -Name '' -Value ''
         Set-Done 'ClassicContextMenu'
     }
 
-    # === Taskbar ===
+    # ==============================
+    # Taskbar
+    # ==============================
     if ((Get-Flag $base 'Taskbar') -and !(Test-Done 'Taskbar')) {
         Set-Status 'Cleaning up taskbar...' 'Removing pinned items' 50
 
@@ -152,7 +187,9 @@ function Run-Deferred {
         Set-Done 'Taskbar'
     }
 
-    # === Start Menu ===
+    # ==============================
+    # Start Menu
+    # ==============================
     if ((Get-Flag $base 'StartMenu') -and !(Test-Done 'StartMenu')) {
         Set-Status 'Cleaning up start menu...' 'Removing pinned items' 63
 
@@ -160,16 +197,18 @@ function Run-Deferred {
             $q = [char]34
             $arr = @(('{'+$q+'desktopAppId'+$q+':'+$q+'Microsoft.Windows.Explorer'+$q+'}'), ('{'+$q+'packagedAppId'+$q+':'+$q+'windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel'+$q+'}'), ('{'+$q+'packagedAppId'+$q+':'+$q+'Microsoft.WindowsStore_8wekyb3d8bbwe!App'+$q+'}'), ('{'+$q+'packagedAppId'+$q+':'+$q+'Microsoft.WindowsTerminal_8wekyb3d8bbwe!App'+$q+'}'))
             $opts = Get-Options; $sm1 = $env:ProgramData + '\Microsoft\Windows\Start Menu\Programs'; $sm2 = $env:APPDATA + '\Microsoft\Windows\Start Menu\Programs'
+            $vars = ${env:ProgramFiles(x86)}, $env:ProgramFiles, $env:LOCALAPPDATA, $env:SystemRoot, $env:ProgramData, $env:APPDATA
+            $tags = '%ProgramFiles(x86)%', '%ProgramFiles%', '%LOCALAPPDATA%', '%SystemRoot%', '%ALLUSERSPROFILE%', '%APPDATA%'
             $links = gci $sm1, $sm2 -Filter '*.lnk' -Recurse -EA 0
-            function Get-Pin($n, $o, $t, $exes) {$f = ($links | ? {$_.Name -eq $n} | Select -First 1).FullName; if (!$f) {foreach ($exe in $exes) {if ($exe -and (Test-Path $exe)) {$f = $exe; break}}}; if ($f) {if ($f -match '\.exe$') {$lnk = $sm1 + '\' + $n; if (!(Test-Path $lnk)) {$ws = New-Object -ComObject WScript.Shell; $sc = $ws.CreateShortcut($lnk); $sc.TargetPath = $f; $sc.Save()}; $f = $lnk} elseif ($f.StartsWith($sm2)) {$lnk = $sm1 + '\' + $n; copy $f $lnk -Force; $f = $lnk}}; $m = if ($t -eq 'in') {($o -in $opts) -or $f} else {$o -notin $opts}; if ($m -and $f) {$p = $f -replace ('^' + [regex]::Escape(${env:ProgramFiles(x86)})), '%ProgramFiles(x86)%' -replace ('^' + [regex]::Escape($env:ProgramFiles)), '%ProgramFiles%' -replace ('^' + [regex]::Escape($env:LOCALAPPDATA)), '%LOCALAPPDATA%' -replace ('^' + [regex]::Escape($env:SystemRoot)), '%SystemRoot%' -replace ('^' + [regex]::Escape($env:ProgramData)), '%ALLUSERSPROFILE%' -replace ('^' + [regex]::Escape($env:APPDATA)), '%APPDATA%'; '{' + $q + 'desktopAppLink' + $q + ':' + $q + $p.Replace('\', '\\') + $q + '}'}}
+            function Get-Pin($n, $o, $t, $exes) {$f = ($links | ? {$_.Name -eq $n} | Select -First 1).FullName; if (!$f) {foreach ($exe in $exes) {if ($exe -and (Test-Path $exe)) {$f = $exe; break}}}; if ($f) {if ($f -like '*.exe') {$lnk = $sm1 + '\' + $n; if (!(Test-Path $lnk)) {$ws = New-Object -ComObject WScript.Shell; $sc = $ws.CreateShortcut($lnk); $sc.TargetPath = $f; $sc.Save()}; $f = $lnk} elseif ($f.StartsWith($sm2)) {$lnk = $sm1 + '\' + $n; copy $f $lnk -Force; $f = $lnk}}; $m = if ($t -eq 'in') {($o -in $opts) -or $f} else {$o -notin $opts}; if ($m -and $f) {$p = $f; for ($j = 0; $j -lt $vars.Count; $j++) {if ($vars[$j] -and $p.StartsWith($vars[$j], 'OrdinalIgnoreCase')) {$p = $tags[$j] + $p.Substring($vars[$j].Length); break}}; '{' + $q + 'desktopAppLink' + $q + ':' + $q + $p.Replace('\', '\\') + $q + '}'}}
             $uwp = 'Microsoft.WindowsCalculator_8wekyb3d8bbwe!App', 'Microsoft.WindowsNotepad_8wekyb3d8bbwe!App', 'Microsoft.Paint_8wekyb3d8bbwe!App'; $lnk = 'Calculator.lnk', 'Notepad.lnk', 'Paint.lnk'
-            $exes = @($env:SystemRoot + '\System32\calc.exe', $env:SystemRoot + '\System32\notepad.exe', $env:SystemRoot + '\System32\mspaint.exe')
+            $exes = @(($env:SystemRoot + '\System32\calc.exe'), ($env:SystemRoot + '\System32\notepad.exe'), ($env:SystemRoot + '\System32\mspaint.exe'))
             for ($i = 0; $i -lt $uwp.Count; $i++) {$pkgName = $uwp[$i].Split('_')[0]; if (Get-AppxPackage -Name $pkgName -EA 0) {$arr += '{' + $q + 'packagedAppId' + $q + ':' + $q + $uwp[$i] + $q + '}'} else {$pin = Get-Pin $lnk[$i] '' 'in' @($exes[$i]); if ($pin) {$arr += $pin}}}
-            $pin = Get-Pin 'Microsoft Edge.lnk' 'remove-edge' 'notin' @($env:ProgramFiles + '\Microsoft\Edge\Application\msedge.exe', ${env:ProgramFiles(x86)} + '\Microsoft\Edge\Application\msedge.exe'); if ($pin) {$arr += $pin}
-            $pin = Get-Pin 'Brave.lnk' 'install-brave' 'in' @($env:ProgramFiles + '\BraveSoftware\Brave-Browser\Application\brave.exe', $env:LOCALAPPDATA + '\BraveSoftware\Brave-Browser\Application\brave.exe'); if ($pin) {$arr += $pin}
+            $pin = Get-Pin 'Microsoft Edge.lnk' 'remove-edge' 'notin' @(($env:ProgramFiles + '\Microsoft\Edge\Application\msedge.exe'), (${env:ProgramFiles(x86)} + '\Microsoft\Edge\Application\msedge.exe')); if ($pin) {$arr += $pin}
+            $pin = Get-Pin 'Brave.lnk' 'install-brave' 'in' @(($env:ProgramFiles + '\BraveSoftware\Brave-Browser\Application\brave.exe'), ($env:LOCALAPPDATA + '\BraveSoftware\Brave-Browser\Application\brave.exe')); if ($pin) {$arr += $pin}
             $pin = Get-Pin 'Firefox.lnk' 'install-firefox' 'in' @($env:ProgramFiles + '\Mozilla Firefox\firefox.exe'); if ($pin) {$arr += $pin}
-            $pin = Get-Pin 'Thorium.lnk' 'install-thorium' 'in' @($env:LOCALAPPDATA + '\Thorium\Application\thorium.exe', $env:ProgramFiles + '\Thorium\thorium.exe'); if ($pin) {$arr += $pin}
-            $pin = Get-Pin 'Google Chrome.lnk' 'install-chrome' 'in' @($env:ProgramFiles + '\Google\Chrome\Application\chrome.exe', $env:LOCALAPPDATA + '\Google\Chrome\Application\chrome.exe'); if ($pin) {$arr += $pin}
+            $pin = Get-Pin 'Helium.lnk' 'install-helium' 'in' @(($env:ProgramFiles + '\imput\Helium\Application\chrome.exe'), ($env:LOCALAPPDATA + '\imput\Helium\Application\chrome.exe')); if ($pin) {$arr += $pin}
+            $pin = Get-Pin 'Google Chrome.lnk' 'install-chrome' 'in' @(($env:ProgramFiles + '\Google\Chrome\Application\chrome.exe'), ($env:LOCALAPPDATA + '\Google\Chrome\Application\chrome.exe')); if ($pin) {$arr += $pin}
             $defender = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\WinDefend' -Name Start -EA 0).Start
             if ($null -ne $defender -and $defender -ne 4 -and 'disable-defender' -notin $opts) {$arr += '{'+$q+'packagedAppId'+$q+':'+$q+'Microsoft.SecHealthUI_8wekyb3d8bbwe!SecHealthUI'+$q+'}'}
             $json = '{'+$q+'pinnedList'+$q+':['+($arr -join ',')+']}'
@@ -180,50 +219,58 @@ function Run-Deferred {
         & $shell -Cleanup StartMenu
 
         # === Reseed taskbar pin from layout ===
-        Edit-Registry -Path 'HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband' -Remove
+        Edit-Registry -Path 'HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband' -Remove -NoDefault
+        if ($build -ge 22000) {
+            if ([int](Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' -Name 'StartMenuInit' -EA 0).StartMenuInit -lt 13) {Edit-Registry -Path 'HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' -Name 'StartMenuInit' -Type DWord -Value 13 -NoDefault}
+            Edit-Registry -Path 'HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' -Name 'ProgrammableTaskbarStatus' -Type DWord -Value 2 -NoDefault
+        }
         Refresh
 
         Set-Done 'StartMenu'
     }
 
-    # === Task Manager ===
+    # ==============================
+    # Task Manager
+    # ==============================
     if ((Get-Flag $base 'TaskManager') -and !(Test-Done 'TaskManager')) {
         Set-Status 'Configuring task manager...' 'Writing settings' 75
-        $path = "$env:LOCALAPPDATA\Microsoft\Windows\TaskManager\settings.json"
+        $valid = $false
 
+        $path = $env:LOCALAPPDATA + '\Microsoft\Windows\TaskManager\settings.json';
         if (!(Test-Path $path)) {
-            $wshell = New-Object -ComObject WScript.Shell
-            $wshell.Run('taskmgr.exe', 0, $false) *>$null
-            Start-Sleep -s 5
-            taskkill /f /im taskmgr.exe 2>&1 | Out-Null
-            Start-Sleep -s 3
+            (New-Object -ComObject WScript.Shell).Run('taskmgr.exe', 0, $false) *>$null
+            for ($i = 0; $i -lt 20 -and !(Test-Path $path); $i++) {Start-Sleep -m 500}
+            $sid = (Get-Process -Id $PID).SessionId
+            Get-Process -Name 'taskmgr' -EA 0 | ? {$_.SessionId -eq $sid} | Stop-Process -Force -EA 0
+            Start-Sleep -m 500
         }
-
-        if (Test-Path $path) {
-            $i = 0
-            while ($i -lt 3) {
-                $i++
-                $obj = [IO.File]::ReadAllText($path) | ConvertFrom-Json -EA 0
-                if ($obj) {
-                    $obj | Add-Member -NotePropertyName 'AlwaysOnTop' -NotePropertyValue $true -Force
-                    [IO.File]::WriteAllText($path, ($obj | ConvertTo-Json -Depth 10), [Text.UTF8Encoding]::new($false))
-                    break
-                }
-                Start-Sleep -m 500
+        for ($i = 0; $i -lt 3; $i++) {
+            $obj = if (Test-Path $path) {try {[IO.File]::ReadAllText($path) | ConvertFrom-Json -EA 0} catch {$null}}
+            if ($obj) {
+                $obj | Add-Member -NotePropertyName 'AlwaysOnTop' -NotePropertyValue $true -Force
+                [IO.File]::WriteAllText($path, ($obj | ConvertTo-Json -Depth 10), [Text.UTF8Encoding]::new($false))
+                $valid = $true
+                break
             }
+            Start-Sleep -m 500
         }
 
-        Set-Done 'TaskManager'
+        if ($valid) {Set-Done 'TaskManager'}
+        else {Write-Warning 'Task Manager settings not updated; left pending.'}
     }
 
-    # === Defender ===
+    # ==============================
+    # Defender
+    # ==============================
     if ($admin) {
         if ((Get-Flag $base 'Defender')) {
             Set-Status 'Preparing Defender disable...' 'Staging modifications' 88
-            Edit-Registry -Path $base -Name 'Defender' -Remove
-            powershell -WindowStyle Hidden -EP Bypass -File "$root\Defender.ps1" -disable_av -silent
+            $global:LASTEXITCODE = $null
+            powershell -Win 1 -EP Bypass -File "$root\Defender.ps1" -disable_av -silent
+            if ($LASTEXITCODE -eq 0) {Edit-Registry -Path $base -Name 'Defender' -Remove}
+            else {Write-Warning "Defender handoff failed ($LASTEXITCODE); left pending."}
         }
-    }
+    } elseif (Get-Flag $base 'Defender') {Write-Warning 'Defender action requires an admin sign-in; left pending.'}
 
     Set-Status 'Finishing up...' 'Almost there' 100
     Start-Sleep -m 700
@@ -317,7 +364,7 @@ $timer = [Windows.Forms.Timer]@{Interval = 120}
 
 $timer.Add_Tick({
     $timer.Stop()
-    try {Run-Deferred} finally {
+    try {Run-Deferred} catch {Write-Warning $_.Exception.Message} finally {
         if ($script:form.Handle -ne [IntPtr]::Zero) {[void][Deferred]::ShutdownBlockReasonDestroy($script:form.Handle)}
         if ($script:session) {[Microsoft.Win32.SystemEvents]::remove_SessionEnding($script:session)}
         $script:ready = $true

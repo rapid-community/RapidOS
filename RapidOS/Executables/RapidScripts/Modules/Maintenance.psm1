@@ -20,7 +20,7 @@ function Defender {
     }
 
     $policy = Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer" -Name "SettingsPageVisibility" -EA 0
-    if ($policy -and ($policy.SettingsPageVisibility -match "hide:windowsdefender")) {
+    if ($policy -and $policy.SettingsPageVisibility -like 'hide:*' -and ($policy.SettingsPageVisibility.Substring(5).Split(';') -contains 'windowsdefender')) {
         $issues += "Settings page hidden via UI policy."
     }
 
@@ -48,7 +48,7 @@ function EventLogs {
 
     $all = foreach ($log in $logs) {
         "--- $log ---"
-        $entry = Get-WinEvent -LogName $log -EA 0 | ? {$_.Level -eq 2}
+        $entry = Get-WinEvent -FilterHashtable @{LogName = $log; Level = 2} -EA 0
         if ($entry) {
             $entry | % {"[$($_.TimeCreated)] [$log] EventID:$($_.Id) Source:$($_.ProviderName)`r`n$($_.Message)`r`n"}
         } else {
@@ -64,30 +64,35 @@ function PendingReboot {
     if ($wua) {[Runtime.InteropServices.Marshal]::ReleaseComObject($wua) *>$null}
     if ($pending) {
         Write-Host "A reboot is pending."
-        MessageBox -Message "A reboot is pending, restart your PC to continue." -Title "Attention!"
+        $ru = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('0J7QttC40LTQsNGO0YLRgdGPINC+0LHQvdC+0LLQu9C10L3QuNGPLCDQv9C10YDQtdC30LDQv9GD0YHRgtC40YLQtSDQn9CaINC00LvRjyDQv9GA0L7QtNC+0LvQttC10L3QuNGPLg=='))
+        MessageBox -EN 'A reboot is pending, restart your PC to continue.' -RU $ru
         exit 1
     }
     $false
 }
 
 function Specifications {
-    $info = Get-Specs; $info | % {Write-Host $_}
-    $os = $info | ? {$_ -match "OS:"}
-    $build = [regex]::Match($os, '\(v(\d+)').Groups[1].Value
-    $builds = "19045", "22621", "22631", "26100", "26200"
+    $info = @(Get-Specs)
+    $info | % {Write-Host $_}
+    $os = $info | ? {$_ -like "OS:*"}
+    $rawbuild = Get-Specs -Build
+    $build = if ($rawbuild) {([string]$rawbuild).Split('.')[0]} else {''}
+    $builds = "19045", "22621", "22631", "26100", "26200", "26300"
 
     $state = if (Test-Path 'HKLM:\SOFTWARE\RapidOS') {'installed'} else {'not installed'}
     Write-Host "RapidOS: $state"
 
     if ($build -notin $builds) {
         Write-Host "Unsupported Windows build detected ($build)."
-        MessageBox -Message "Installation cannot proceed. Your Windows version is not supported by RapidOS ($build)." -Title "Attention!" -Type "Error"
+        $ru = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('0KPRgdGC0LDQvdC+0LLQutCwINC90LUg0LzQvtC20LXRgiDQsdGL0YLRjCDQv9GA0L7QtNC+0LvQttC10L3QsC4g0JLQsNGI0LAg0LLQtdGA0YHQuNGPIFdpbmRvd3Mg0L3QtSDQv9C+0LTQtNC10YDQttC40LLQsNC10YLRgdGPIFJhcGlkT1MgKCRidWlsZCku')).Replace('$build', $build)
+        MessageBox -EN "Installation cannot proceed. Your Windows version is not supported by RapidOS ($build)." -RU $ru -Type Error
         exit 1
     }
 
-    if ($os -match "Home") {
+    if ($os -like "*Home*") {
         Write-Host "Windows Home detected."
-        if (!(MessageBox -Message "RapidOS is not officially supported on Windows Home. Unstable behavior or errors may occur. Do you want to continue?" -Title "Attention!" -Type "Question" -YesNo)) {
+        $ru = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('UmFwaWRPUyDQvtGE0LjRhtC40LDQu9GM0L3QviDQvdC1INC/0L7QtNC00LXRgNC20LjQstCw0LXRgiBXaW5kb3dzIEhvbWUsINCy0L7Qt9C80L7QttC90Ysg0L7RiNC40LHQutC4INC4INC90LXRgdGC0LDQsdC40LvRjNC90LDRjyDRgNCw0LHQvtGC0LAsINC/0YDQvtC00L7Qu9C20LjRgtGMPw=='))
+        if (!(MessageBox -EN 'RapidOS is not officially supported on Windows Home. Unstable behavior or errors may occur. Do you want to continue?' -RU $ru -Type Question -YesNo)) {
             exit 1
         }
     }
@@ -112,81 +117,70 @@ function Tweakers {
         PCNP                = "HKCU:\SOFTWARE\PCNP"
         Tron                = "$env:SystemDrive\logs\tron"
         Hone                = "$env:LOCALAPPDATA\Programs\Hone"
-        AutoSettingsPS      = {Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows Defender\Exclusions\Paths" -EA 0 | % {$_ | Get-Member -MemberType NoteProperty | ? {$_.Name -match "AutoSettingsPS"}}}
-        Flibustier          = {Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\.NETFramework\Performance" -EA 0 | Get-Member -MemberType NoteProperty | ? {$_.Name -match "flibustier"}}
+        AutoSettingsPS      = {Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows Defender\Exclusions\Paths" -EA 0 | % {$_ | Get-Member -MemberType NoteProperty | ? {$_.Name -like "*AutoSettingsPS*"}}}
+        Flibustier          = {Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\.NETFramework\Performance" -EA 0 | Get-Member -MemberType NoteProperty | ? {$_.Name -like "*flibustier*"}}
         Winpilot            = {(Get-ItemProperty "HKCU:\SOFTWARE\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache" -EA 0).PSObject.Properties.Value -contains "Winpilot"}
         Bloatynosy          = {(Get-ItemProperty "HKCU:\SOFTWARE\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache" -EA 0).PSObject.Properties.Value -contains "BloatynosyNue"}
         "xd-AntiSpy"        = {(Get-ItemProperty "HKCU:\SOFTWARE\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache" -EA 0).PSObject.Properties.Value -contains "xd-AntiSpy"}
         "Modern Tweaker"    = {(Get-ItemProperty "HKCU:\SOFTWARE\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache" -EA 0).PSObject.Properties.Value -contains "Modern Tweaker"}
-        winutil             = {Get-CimInstance -ClassName Win32_PowerPlan -EA 0 | ? {$_.ElementName -match "ChrisTitus"}}
+        winutil             = {Get-CimInstance -Namespace root/cimv2/power -ClassName Win32_PowerPlan -EA 0 | ? {$_.ElementName -like "*ChrisTitus*"}}
         ChlorideOS          = {Get-Volume -EA 0 | ? {$_.FileSystemLabel -eq "ChlorideOS"}}
         ZOICWARE            = {Test-Path "$env:SystemDrive\_FOLDERMUSTBEONCDRIVE" -EA 0}
     }
 
-    $regex = '\b(\w+OS)\b'
     $found = @()
-    $local = @()
+
+    function OS([string]$text) {
+        if ($text -cmatch '\b([A-Za-z][A-Za-z0-9]*OS)\b' -and $Matches[1] -notin 'BIOS', 'CMOS', 'DOS', 'MSDOS', 'OS') {return $Matches[1]}
+    }
 
     $checks = @{
         registry = {
+            $local = @()
             $paths = @(
-                "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion",
-                "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\OEMInformation"
+                @{Path = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion"; Prop = "RegisteredOrganization"},
+                @{Path = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\OEMInformation"; Prop = "Model"}
             )
-            foreach ($p in $paths) {
-                if (Test-Path $p) {
-                    $props = Get-ItemProperty $p -EA 0
-                    if ($p -eq "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion") {
-                        $val = $props.RegisteredOrganization
-                        if ($val) {
-                            $m = [Regex]::Match($val, $regex)
-                            if ($m.Success) {$local += $m.Groups[1].Value}
-                        }
-                    }
-                    if ($p -eq "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\OEMInformation") {
-                        $val = $props.Model
-                        if ($val) {
-                            $m = [Regex]::Match($val, $regex)
-                            if ($m.Success) {$local += $m.Groups[1].Value}
-                        }
-                    }
-                }
-            } return ($local | Select -Unique)
+            foreach ($item in $paths) {
+                if (!(Test-Path $item.Path)) {continue}
+                $val = (Get-ItemProperty $item.Path -EA 0).($item.Prop)
+                $match = OS $val
+                if ($match) {$local += $match}
+            }
+            return ($local | Select -Unique)
         }
         bcd = {
+            $local = @()
             $out = bcdedit /enum ALL 2>$null
             if ($LASTEXITCODE -eq 0) {
-                ($out -split [Environment]::NewLine) | % {
-                    $m = [Regex]::Match($_, 'description\s+(.*)')
-                    if ($m.Success) {
-                        $desc = $m.Groups[1].Value.Trim()
-                        if ($desc) {
-                            $m2 = [Regex]::Match($desc, $regex)
-                            if ($m2.Success) {$local += $m2.Groups[1].Value}
-                        }
-                    }
+                foreach ($line in $out) {
+                    $parts = $line.Split([char[]]" `t", 2, [StringSplitOptions]::RemoveEmptyEntries)
+                    if ($parts.Count -ne 2 -or $parts[0] -ne 'description') {continue}
+                    $match = OS $parts[1].Trim()
+                    if ($match) {$local += $match}
                 }
                 return ($local | Select -Unique)
-            } return @()
+            }
+            return @()
         }
         power = {
-            $plans = Get-CimInstance -ClassName Win32_PowerPlan -EA 0
+            $local = @()
+            $plans = Get-CimInstance -Namespace root/cimv2/power -ClassName Win32_PowerPlan -EA 0
             if ($plans) {
-                $plans | % {
-                    if ($_.ElementName) {
-                        $m = [Regex]::Match($_.ElementName, $regex)
-                        if ($m.Success) {$local += $m.Groups[1].Value}
-                    }
+                foreach ($plan in $plans) {
+                    $match = OS $plan.ElementName
+                    if ($match) {$local += $match}
                 }
                 return ($local | Select -Unique)
-            } return @()
+            }
+            return @()
         }
     }
     $ame = {
         $applied = gci 'HKLM:\SOFTWARE\AME\Playbooks\Applied' -EA 0
         foreach ($k in $applied) {
-            $name = (Get-ItemProperty $k.PSPath -EA 0).Name
-            if ($name -match '\S') {return [string]$name}
+            $name = [string](Get-ItemProperty $k.PSPath -EA 0).Name
+            if ($name.Trim()) {return $name}
         }
     }
 
@@ -220,8 +214,9 @@ function Tweakers {
     $found = $found | ? {$_ -ne "RapidOS"} | Select -Unique
     if ($found.Count) {
         $found | % {Write-Host "Found: $_"}
-        $list = ($found | Select -Unique) -join ", "
-        if (!(MessageBox -Message "Third-party tweaks detected ($list). We recommend installing RapidOS on a clean system. Do you want to continue?" -Title "Attention!" -Type "Question" -YesNo)) {
+        $list = $found -join ', '
+        $ru = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('0J3QsNC50LTQtdC90Ysg0YHRgtC+0YDQvtC90L3QuNC1INGC0LLQuNC60LggKCRsaXN0KSwg0YDQtdC60L7QvNC10L3QtNGD0LXRgtGB0Y8g0YPRgdGC0LDQvdC+0LLQutCwINC90LAg0YfQuNGB0YLRg9GOINGB0LjRgdGC0LXQvNGDLCDQv9GA0L7QtNC+0LvQttC40YLRjD8=')).Replace('$list', $list)
+        if (!(MessageBox -EN "Third-party tweaks detected ($list). We recommend installing RapidOS on a clean system. Do you want to continue?" -RU $ru -Type Question -YesNo)) {
             exit 1
         }
     }
@@ -242,7 +237,8 @@ function ComponentStore {
         }
         "NonRepairable" {
             Write-Host "Component Store is broken."
-            if (!(MessageBox -Message "The component store is non-repairable. We recommend reinstalling Windows and NOT continuing the setup. Do you want to continue?" -Title "Attention!" -Type "Error" -YesNo)) {
+            $ru = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('0KXRgNCw0L3QuNC70LjRidC1INC60L7QvNC/0L7QvdC10L3RgtC+0LIg0L3QtSDQv9C+0LTQu9C10LbQuNGCINCy0L7RgdGB0YLQsNC90L7QstC70LXQvdC40Y4sINGA0LXQutC+0LzQtdC90LTRg9C10YLRgdGPINC/0LXRgNC10YPRgdGC0LDQvdC+0LLQuNGC0YwgV2luZG93cywg0L/RgNC+0LTQvtC70LbQuNGC0Yw/'))
+            if (!(MessageBox -EN 'The component store is non-repairable. We recommend reinstalling Windows and NOT continuing the setup. Do you want to continue?' -RU $ru -Type Error -YesNo)) {
                 exit 1
             }
         }
@@ -269,8 +265,8 @@ function ExternalBlocks {
     Write-Host "Removing third-party hosts..."
 
     $path = "$env:SystemRoot\System32\drivers\etc\hosts"
-    $hosts = Get-Content $path -Force -EA 0
-    if (!($hosts | ? {$_ -match "^\s*[^#\s]"})) {
+    $hosts = Get-Content $path -Force -EA 1
+    if (!($hosts | ? {$_.TrimStart() -and !$_.TrimStart().StartsWith('#')})) {
         Write-Host "Hosts file is empty or has no active entries"
         return
     }
@@ -287,7 +283,7 @@ function ExternalBlocks {
     $list = @()
     foreach ($src in $sources) {
         $data = (Invoke-WebRequest -Uri $src -UseBasicParsing -EA 0).Content
-        if ($data) {$list += $data -split "`r?`n"}
+        if ($data) {$list += $data.Split([char[]]"`r`n", [StringSplitOptions]::RemoveEmptyEntries)}
     }
     if (!$list.Count) {
         Write-Host "Failed to download block lists"
@@ -295,29 +291,38 @@ function ExternalBlocks {
     }
 
     $map = @{}
-    $list | ? {$_ -and $_ -notmatch "^\s*#"} | % {
-        $entry = ($_ -split "#")[0].Trim()
-        if ($entry) {
-            $parts = $entry -split "\s+", 2
-            if ($parts.Count -gt 1) {$map[$parts[1].Trim()] = $true}
-        }
+    foreach ($line in $list) {
+        $parts = $line.Split('#')[0].Trim().Split([char[]]" `t", [StringSplitOptions]::RemoveEmptyEntries)
+        $net = [Net.IPAddress]::None
+        if ($parts.Count -lt 2 -or ![Net.IPAddress]::TryParse($parts[0], [ref]$net)) {continue}
+        if ($net.AddressFamily -eq [Net.Sockets.AddressFamily]::InterNetwork -and $parts[0] -cne $net.ToString()) {continue}
+        for ($i = 1; $i -lt $parts.Count; $i++) {$map["$net $($parts[$i])"] = $true}
     }
     $clean = @()
     $found = $false
     foreach ($line in $hosts) {
-        $trim = ($line -split "#")[0].Trim()
-        if ($trim) {
-            $parts = $trim -split "\s+", 2
-            if ($parts.Count -gt 1 -and $map.ContainsKey($parts[1].Trim())) {
-                $found = $true
-            } else {
-                $clean += $line
-            }
-        } else {$clean += $line}
+        $entry = $line.Split('#', 2)
+        $parts = $entry[0].Trim().Split([char[]]" `t", [StringSplitOptions]::RemoveEmptyEntries)
+        $net = [Net.IPAddress]::None
+        if ($parts.Count -lt 2 -or ![Net.IPAddress]::TryParse($parts[0], [ref]$net)) {$clean += $line; continue}
+        if ($net.AddressFamily -eq [Net.Sockets.AddressFamily]::InterNetwork -and $parts[0] -cne $net.ToString()) {$clean += $line; continue}
+    
+        $arr = @()
+        for ($i = 1; $i -lt $parts.Count; $i++) {
+            if ($map.ContainsKey("$net $($parts[$i])")) {$found = $true}
+            else {$arr += $parts[$i]}
+        }
+        if ($arr.Count -eq $parts.Count - 1) {$clean += $line; continue}
+        $value = if ($arr.Count) {$parts[0] + ' ' + ($arr -join ' ')} else {''}
+        if ($entry.Count -gt 1) {
+            if ($value) {$value += ' '}
+            $value += '#' + $entry[1]
+        }
+        if ($value) {$clean += $value}
     }
 
     if ($found) {
-        $clean | Set-Content -Path $path -Encoding Default -Force -EA 0
+        $clean | Set-Content -Path $path -Encoding Default -Force -EA 1
         Write-Host "Cleaned third-party entries from hosts file"
     } else {
         Write-Host "No blocked entries found in hosts file"

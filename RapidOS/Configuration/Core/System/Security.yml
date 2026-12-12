@@ -7,16 +7,17 @@ actions:
       oobe: false
       wait: true
       command: >-
-        if (!(MessageBox -Message 'Disabling Windows Defender will leave your system vulnerable to malware and security threats. This action is not recommended. Do you want to proceed at your own risk?' -Title 'Attention!' -Type 'Question' -YesNo)) {exit};
+        $ru = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('0J7RgtC60LvRjtGH0LXQvdC40LUg0JfQsNGJ0LjRgtC90LjQutCwIFdpbmRvd3Mg0L7RgdGC0LDQstC40YIg0YHQuNGB0YLQtdC80YMg0YPRj9C30LLQuNC80L7QuSwg0L/RgNC+0LTQvtC70LbQuNGC0Ywg0L3QsCDRgdCy0L7QuSDRgdGC0YDQsNGFINC4INGA0LjRgdC6Pw=='));
+        if (!(MessageBox -EN 'Disabling Windows Defender will leave your system vulnerable to malware and security threats, this action is not recommended. Do you want to proceed at your own risk?' -RU $ru -Type 'Question' -YesNo)) {exit};
         & ($env:SystemRoot + '\RapidScripts\Playbook\Defender.ps1') -disable_av -delayedrestart -silent
 
   - !registryValue:
-      option: 'disable-defender'
-      oobe: only
       path: 'HKLM\SOFTWARE\RapidOS\Installation\Deferred'
       value: 'Defender'
       type: REG_DWORD
       data: '1'
+      oobe: only
+      option: 'disable-defender'
 
   # === Disable switching to the Secure Desktop when prompting for elevation ===
   - !registryValue:
@@ -31,7 +32,9 @@ actions:
       value: 'Enabled'
       type: REG_DWORD
       data: '0'
-  - !registryKey: {path: 'HKLM\SOFTWARE\Microsoft\FTH\State', operation: delete}
+  - !registryKey:
+      path: 'HKLM\SOFTWARE\Microsoft\FTH\State'
+      operation: delete
 
   # === Disable VBS ===
   - !registryValue:
@@ -47,10 +50,11 @@ actions:
 
   # === Disable Smart App Control ===
   - !registryValue:
-      path: 'HKLM\SYSTEM\ControlSet001\Control\CI\Policy'
+      path: 'HKLM\SYSTEM\CurrentControlSet\Control\CI\Policy'
       value: 'VerifiedAndReputablePolicyState'
       type: REG_DWORD
       data: '0'
+      builds: ['>=22621']
 
   # === Disable Defender signature updates on battery ===
   - !registryValue:

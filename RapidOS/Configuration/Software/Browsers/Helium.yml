@@ -1,0 +1,27 @@
+---
+title: Helium installation
+actions:
+  - !run:
+      runas: currentUserElevated
+      oobe: false
+      option: 'install-helium'
+      exeDir: true
+      wait: true
+      exe: 'powershell'
+      args: '-EP Bypass -C ".\Software.ps1 -Software Install-Helium"'
+
+  - !run:
+      runas: currentUserElevated
+      oobe: only
+      option: 'install-helium'
+      exeDir: true
+      wait: true
+      exe: 'powershell'
+      args: '-EP Bypass -C ".\Software.ps1 -Mode Download -Software Install-Helium"'
+
+  - !registryValue:
+      option: 'install-helium'
+      path: 'HKLM\SOFTWARE\RapidOS\Installation\Deferred\Browser'
+      value: 'Helium'
+      type: REG_DWORD
+      data: '1'

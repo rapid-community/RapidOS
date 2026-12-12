@@ -2,23 +2,9 @@
 title: Block telemetry EXEs via IFEO
 description: Disable telemetry binaries by overriding IFEO debugger
 actions:
-  # === Disable compatibility telemetry runner ===
-  - !registryValue:
-      path: 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\CompatTelRunner.exe'
-      value: 'Debugger'
-      type: REG_SZ
-      data: '%SystemRoot%\System32\taskkill.exe'
-
-  # === Disable telemetry aggregator host ===
-  - !registryValue:
-      path: 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\AggregatorHost.exe'
-      value: 'Debugger'
-      type: REG_SZ
-      data: '%SystemRoot%\System32\taskkill.exe'
-
-  # === Disable device census (hardware inventory) telemetry ===
-  - !registryValue:
-      path: 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\DeviceCensus.exe'
-      value: 'Debugger'
-      type: REG_SZ
-      data: '%SystemRoot%\System32\taskkill.exe'
+  - !powerShell:
+      command: >-
+        $dbg = $env:SystemRoot + '\System32\systray.exe';
+        'CompatTelRunner.exe', 'AggregatorHost.exe', 'DeviceCensus.exe' | % {
+          Edit-Registry -Path ('HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\' + $_) -Name 'Debugger' -Value $dbg
+        }

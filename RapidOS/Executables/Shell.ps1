@@ -18,7 +18,7 @@ function Clear-Taskbar {
     }
 '@ *>$null
 
-    $ids = 'WindowsStore', 'OutlookForWindows', 'Copilot', 'OfficeHub'
+    $ids = 'WindowsStore', 'OutlookForWindows', 'OutlookforWindows', 'Copilot', 'OfficeHub'
     $path = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Taskband'
     $cloudstore = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\CloudStore\Store'
 
@@ -32,7 +32,7 @@ function Clear-Taskbar {
     $pinned = $shell.NameSpace("$env:APPDATA\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar")
 
     if ($pinned) {
-        $edge = $pinned.Items() | ? {$_.Name -match 'Edge'}
+        $edge = $pinned.Items() | ? {$_.Name -like '*Edge*'}
         if ($edge) {$edge | % {$_.Verbs() | ? {$_.Name -eq $verb} | % {$_.DoIt()}}}
     }
 
@@ -40,13 +40,12 @@ function Clear-Taskbar {
     if ($taskbar) {
         $names = 'Store', 'Outlook', 'Copilot', 'Office'
         foreach ($name in $names) {
-            $item = $taskbar.Items() | ? {$_.Name -match $name}
+            $item = $taskbar.Items() | ? {$_.Name -like "*$name*"}
             if ($item) {$item | % {$_.Verbs() | ? {$_.Name -eq $verb} | % {$_.DoIt()}}}
         }
     }
 
     # === Clean registry ===
-    $restart = $false
     $data = (Get-ItemProperty -Path $path -Name 'Favorites' -EA 0).Favorites
     if ($data) {
         $changed = $false
@@ -73,21 +72,20 @@ function Clear-Taskbar {
         }
         if ($changed) {
             Edit-Registry -Path $path -Name 'Favorites' -Type Binary -Value $data
-            $restart = $true
         }
     }
 
     # === Clean CloudStore ===
     if (Test-Path $cloudstore) {
-        $pattern = '(' + ($ids -join '|') + ')'
-        gci "$cloudstore\Cache\DefaultAccount" -Recurse -EA 0 | % {
-            $val = (Get-ItemProperty $_.PSPath -Name 'Data' -EA 0).Data
-            if ($val) {
-                $str = [Text.Encoding]::Unicode.GetString($val) -replace '[^\x20-\x7E]', '.'
-                if ($str -match $pattern) {
-                    del $_.PSPath -Recurse -Force -EA 0
-                    $restart = $true
-                }
+        foreach ($entry in (gci "$cloudstore\Cache\DefaultAccount" -Recurse -EA 0)) {
+            $val = (Get-ItemProperty $entry.PSPath -Name 'Data' -EA 0).Data
+            if (!$val) {continue}
+
+            $str = [Text.Encoding]::Unicode.GetString($val)
+            foreach ($id in $ids) {
+                if ($str -notlike "*$id*") {continue}
+                del $entry.PSPath -Recurse -Force -EA 0
+                break
             }
         }
     }
@@ -98,8 +96,8 @@ function Clear-Taskbar {
 function Clear-StartMenu {
     taskkill /f /im StartMenuExperienceHost.exe 2>&1 | Out-Null
 
-    $pkg = gci "$env:LOCALAPPDATA\Packages" -Directory -EA 0 | ? {$_.Name -match 'StartMenuExperienceHost'}
-    if ($pkg) {del "$($pkg.FullName)\LocalState\*.bin" -Force -EA 0}
+    $pkg = gci "$env:LOCALAPPDATA\Packages" -Directory -EA 0 | ? {$_.Name -like '*StartMenuExperienceHost*'}
+    if ($pkg) {del "$($pkg.FullName)\LocalState\*.bin", "$($pkg.FullName)\TempState\*" -Force -EA 0}
 
     $build = [int](Get-Specs -Build).Split('.')[0]
 
@@ -122,10 +120,13 @@ $(if ($build -lt 22000) {'  <DefaultLayoutOverride><StartLayoutCollection><defau
 "@
 
     $shell = "$env:LOCALAPPDATA\Microsoft\Windows\Shell"
+    mkdir $shell -Force *>$null
+    del "$shell\TaskBarCloudDefaultLayout.xml" -Force -EA 0
     [IO.File]::WriteAllText("$shell\LayoutModification.xml", $layout, [Text.UTF8Encoding]::new($false))
 
-    gci 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\CloudStore\Store\Cache\DefaultAccount' -Recurse -EA 0 | ? {$_.PSChildName -match 'start\.tilegrid'} | del -Force -Recurse -EA 0
+    gci 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\CloudStore\Store\Cache\DefaultAccount' -Recurse -EA 0 | ? {$_.PSChildName -like '*start.tilegrid*'} | del -Force -Recurse -EA 0
     Edit-Registry -Path 'HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Start' -Name 'Config' -Remove
+    Edit-Registry -Path 'HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\ImmersiveShell\StateStore' -Name 'ResetCache' -Type DWord -Value 1 -NoDefault
 }
 
 function Set-Theme {
@@ -178,80 +179,51 @@ function Set-Theme {
 }
 
 function Set-Lockscreen {
-    $state = 'HKLM:\SOFTWARE\RapidOS\Installation'
+    $state = 'HKCU:\SOFTWARE\RapidOS\Installation'
     $valsrc = 'LockScreen_SourceHash'
     $valsys = 'LockScreen_SystemHash'
-
     if (!(Test-Path $Lockscreen)) {return}
 
     $sha = [Security.Cryptography.SHA256]::Create()
-    $stream = [IO.File]::OpenRead($Lockscreen)
-    $srchash = [BitConverter]::ToString($sha.ComputeHash($stream)) -replace '-'
-    $stream.Dispose()
-
-    Add-Type -AssemblyName System.Runtime.WindowsRuntime
-    [Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime] *>$null
-    [Windows.System.UserProfile.LockScreen, Windows.System.UserProfile, ContentType=WindowsRuntime] *>$null
-    [Windows.Storage.Streams.DataReader, Windows.Storage.Streams, ContentType=WindowsRuntime] *>$null
-
-    $astaskgen = ([WindowsRuntimeSystemExtensions].GetMethods() | ? {$_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetParameters().Count -eq 1})[0]
-    $astaskact = ([WindowsRuntimeSystemExtensions].GetMethods() | ? {$_.Name -eq 'AsTask' -and !$_.IsGenericMethod -and $_.GetParameters().Count -eq 1})[0]
-
-    $syshash = $null
     try {
-        $curstream = [Windows.System.UserProfile.LockScreen]::GetImageStream()
-        if ($curstream) {
-            $reader = [Windows.Storage.Streams.DataReader]::new($curstream.GetInputStreamAt(0))
-            $loadop = $reader.LoadAsync($curstream.Size)
-            $null = $astaskgen.MakeGenericMethod([uint32]).Invoke($null, @($loadop)).GetAwaiter().GetResult()
+        $srchash = [BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($Lockscreen))).Replace('-', '')
 
-            $sysbytes = [byte[]]::new($curstream.Size)
-            $reader.ReadBytes($sysbytes)
-            $syshash = [BitConverter]::ToString($sha.ComputeHash($sysbytes)) -replace '-'
-            $curstream.Dispose()
+        Add-Type -AssemblyName System.Runtime.WindowsRuntime
+        [Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime] *>$null
+        [Windows.System.UserProfile.LockScreen, Windows.System.UserProfile, ContentType=WindowsRuntime] *>$null
+        [Windows.Storage.Streams.DataReader, Windows.Storage.Streams, ContentType=WindowsRuntime] *>$null
+
+        $astaskgen = ([WindowsRuntimeSystemExtensions].GetMethods() | ? {$_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetParameters().Count -eq 1})[0]
+        $astaskact = ([WindowsRuntimeSystemExtensions].GetMethods() | ? {$_.Name -eq 'AsTask' -and !$_.IsGenericMethod -and $_.GetParameters().Count -eq 1})[0]
+
+        function Get-StreamHash($s) {
+            if (!$s) {return $null}
+            try {
+                $r = [Windows.Storage.Streams.DataReader]::new($s.GetInputStreamAt(0))
+                $null = $astaskgen.MakeGenericMethod([uint32]).Invoke($null, @($r.LoadAsync($s.Size))).GetAwaiter().GetResult()
+                $b = [byte[]]::new($s.Size); $r.ReadBytes($b); $r.Dispose()
+                [BitConverter]::ToString($sha.ComputeHash($b)).Replace('-', '')
+            } finally {$s.Dispose()}
         }
-    } catch {$syshash = 'UNKNOWN'}
 
-    if (Test-Path $state) {
-        $lastsrc = (Get-ItemProperty $state -Name $valsrc -EA 0).$valsrc
-        $lastsys = (Get-ItemProperty $state -Name $valsys -EA 0).$valsys
-        if ($srchash -eq $lastsrc -and $syshash -eq $lastsys) {
-            $sha.Dispose()
-            return
-        }
-    }
+        $syshash = try {Get-StreamHash ([Windows.System.UserProfile.LockScreen]::GetImageStream())} catch {$null}
+        $last = Get-ItemProperty $state -EA 0
+        if ($srchash -eq $last.$valsrc -and $syshash -eq $last.$valsys) {return}
 
-    $temp = "$env:TEMP\$(New-Guid)$([IO.Path]::GetExtension($Lockscreen))"
-    copy $Lockscreen $temp -Force
-
-    try {
-        $getop = [Windows.Storage.StorageFile]::GetFileFromPathAsync($temp)
-        $img = $astaskgen.MakeGenericMethod([Windows.Storage.StorageFile]).Invoke($null, @($getop)).GetAwaiter().GetResult()
-
-        $setop = [Windows.System.UserProfile.LockScreen]::SetImageFileAsync($img)
-        $astaskact.Invoke($null, @($setop)).GetAwaiter().GetResult() *>$null
-
-        $finalhash = $null
+        $temp = "$env:TEMP\$(New-Guid)$([IO.Path]::GetExtension($Lockscreen))"
+        copy $Lockscreen $temp -Force
         try {
-            $newstream = [Windows.System.UserProfile.LockScreen]::GetImageStream()
-            if ($newstream) {
-                $reader = [Windows.Storage.Streams.DataReader]::new($newstream.GetInputStreamAt(0))
-                $loadop = $reader.LoadAsync($newstream.Size)
-                $null = $astaskgen.MakeGenericMethod([uint32]).Invoke($null, @($loadop)).GetAwaiter().GetResult()
-
-                $newbytes = [byte[]]::new($newstream.Size)
-                $reader.ReadBytes($newbytes)
-                $finalhash = [BitConverter]::ToString($sha.ComputeHash($newbytes)) -replace '-'
-                $newstream.Dispose()
-            }
-        } catch {}
-
-        Edit-Registry -Path $state -Name $valsrc -Value $srchash
-        if ($finalhash) {Edit-Registry -Path $state -Name $valsys -Value $finalhash}
-    } finally {
-        del $temp -Force -EA 0
-        $sha.Dispose()
-    }
+            $img = $astaskgen.MakeGenericMethod([Windows.Storage.StorageFile]).Invoke($null, @([Windows.Storage.StorageFile]::GetFileFromPathAsync($temp))).GetAwaiter().GetResult()
+            $astaskact.Invoke($null, @([Windows.System.UserProfile.LockScreen]::SetImageFileAsync($img))).GetAwaiter().GetResult() *>$null
+            $finalhash = try {Get-StreamHash ([Windows.System.UserProfile.LockScreen]::GetImageStream())} catch {$null}
+            Edit-Registry -Path $state -Name $valsrc -Value $srchash -NoDefault
+            if ($finalhash) {Edit-Registry -Path $state -Name $valsys -Value $finalhash -NoDefault}
+        } catch {
+            Write-Warning 'Failed to apply lockscreen.'
+        } finally {
+            del $temp -Force -EA 0
+        }
+    } finally {$sha.Dispose()}
 }
 
 function Set-Wallpaper {

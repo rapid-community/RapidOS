@@ -18,18 +18,14 @@ actions:
   - !service: {name: 'DoSvc', operation: change, startup: 3}
   - !service: {name: 'LanmanServer', operation: change, startup: 3}
   - !service: {name: 'MapsBroker', operation: change, startup: 3}
-  - !service: {name: 'MSDTC', operation: change, startup: 4}
   - !service: {name: 'PcaSvc', operation: change, startup: 4}
   - !service: {name: 'SEMgrSvc', operation: change, startup: 4}
-  - !service: {name: 'SSDPSRV', operation: change, startup: 3}
-  - !service: {name: 'ShellHWDetection', operation: change, startup: 2}
   - !service: {name: 'TrkWks', operation: change, startup: 4}
 
   # === Restrict telemetry-related services ===
   - !service: {name: 'DiagTrack', operation: change, startup: 4}
   - !service: {name: 'diagsvc', operation: change, startup: 4}
   - !service: {name: 'NvTelemetryContainer', operation: change, startup: 4}
-  - !service: {name: 'Telemetry', operation: change, startup: 4}
   - !service: {name: 'TroubleshootingSvc', operation: change, startup: 4}
   - !service: {name: 'uhssvc', operation: change, startup: 4}
   - !powerShell:
@@ -48,10 +44,10 @@ actions:
   - !powerShell:
       command: >-
         if (!(Test-Laptop)) {
-          Set-Service "GpuEnergyDrv" -StartupType Disabled *>$null
-        } $global:LASTEXITCODE = 0
-
+          Set-Service 'GpuEnergyDrv' -StartupType Disabled -EA 0
+        }
+        exit 0
   - !service:
       name: 'NetBT'
       operation: change
-      startup: '4'
+      startup: 4

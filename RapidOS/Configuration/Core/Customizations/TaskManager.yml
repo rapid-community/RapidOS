@@ -15,8 +15,10 @@ actions:
           Start-Sleep -s 1;
           $val = Get-ItemPropertyValue -Path $path -Name $name -EA 0
         }
-        $val[48] = 1;
-        Edit-Registry -Path $path -Name $name -Type Binary -Value $val
+        if ($val -is [byte[]] -and $val.Length -gt 48) {
+          $val[48] = 1;
+          Edit-Registry -Path $path -Name $name -Type Binary -Value $val
+        }
 
   - !powerShell:
       builds: ['>=22000']
@@ -27,12 +29,13 @@ actions:
         $path = $env:LOCALAPPDATA + '\Microsoft\Windows\TaskManager\settings.json';
         if (!(Test-Path $path)) {
           (New-Object -ComObject WScript.Shell).Run('taskmgr.exe', 0, $false) *>$null;
-          Start-Sleep -s 3;
-          taskkill /f /im taskmgr.exe *>$null;
-          Start-Sleep -s 1
+          for ($i = 0; $i -lt 20 -and !(Test-Path $path); $i++) {Start-Sleep -m 500};
+          $sid = (Get-Process -Id $PID).SessionId;
+          Get-Process -Name 'taskmgr' -EA 0 | ? {$_.SessionId -eq $sid} | Stop-Process -Force -EA 0;
+          Start-Sleep -m 500
         }
         for ($i = 0; $i -lt 3; $i++) {
-          $obj = [IO.File]::ReadAllText($path) | ConvertFrom-Json -EA 0;
+          $obj = if (Test-Path $path) {try {[IO.File]::ReadAllText($path) | ConvertFrom-Json -EA 0} catch {$null}};
           if ($obj) {
             $obj | Add-Member -NotePropertyName 'AlwaysOnTop' -NotePropertyValue $true -Force;
             [IO.File]::WriteAllText($path, ($obj | ConvertTo-Json -Depth 10), [Text.UTF8Encoding]::new($false));

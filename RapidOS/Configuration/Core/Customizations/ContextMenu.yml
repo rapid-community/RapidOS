@@ -46,9 +46,6 @@ actions:
   - !registryKey:
       path: 'HKCR\Folder\ShellEx\ContextMenuHandlers\Library Location'
       operation: delete
-  - !registryKey:
-      path: 'HKLM\SOFTWARE\Classes\Folder\ShellEx\ContextMenuHandlers\Library Location'
-      operation: delete
 
   # === Remove "Share" ===
   - !registryKey:

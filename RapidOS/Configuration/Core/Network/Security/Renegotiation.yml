@@ -17,13 +17,3 @@ actions:
       value: 'DisableRenegoOnServer'
       type: REG_DWORD
       data: '1'
-  - !registryValue:
-      path: 'HKLM\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL'
-      value: 'DisableRenegoOnClient'
-      type: REG_DWORD
-      data: '1'
-  - !registryValue:
-      path: 'HKLM\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL'
-      value: 'UseScsvForTls'
-      type: REG_DWORD
-      data: '1'

@@ -1,13 +1,27 @@
+# Exit codes:
+#   0 = success (or already in target state / delayed restart staged)
+#   1 = general failure
+#   2 = invalid arguments
+#   4 = busy (mutex timeout)
+#   5 = Safe Mode / BCD setup failed
+#   6 = Defender service / task / verification failed
+
 param (
     [switch]$enable_av,
     [switch]$disable_av,
     [switch]$delayedrestart,
     [switch]$silent,
     [switch]$skipbackup,
-    [switch]$forcebackup
+    [switch]$forcebackup,
+    [ValidateSet('Delayed', 'Standard', 'Removed', 'Enabled', 'Disabled')][string]$tray
 )
 
-$interactive = (!$enable_av -and !$disable_av) -and !$silent
+$interactive = (!$enable_av -and !$disable_av -and !$tray) -and !$silent
+
+if (($enable_av -and $disable_av) -or ($tray -and ($enable_av -or $disable_av))) {
+    Write-Error 'Choose a single Defender or tray startup action.'
+    exit 2
+}
 
 # === Prerequisite ===
 & "$env:SystemRoot\RapidScripts\EnvSetup.ps1"
@@ -27,26 +41,138 @@ if ($silent) {
     if ($hwnd -ne [IntPtr]::Zero) {[Silent]::ShowWindow($hwnd, 0) *>$null}
 }
 
+function Choice {
+    param ([ValidateRange(0, 9)][int]$Max, [switch]$Back, [int[]]$Keys = @())
+
+    $host.UI.RawUI.FlushInputBuffer()
+    while ($true) {
+        $key = $host.UI.RawUI.ReadKey('NoEcho,IncludeKeyDown')
+        if ($key.ControlKeyState -band 0x0F) {continue}
+        $value = $key.VirtualKeyCode
+        if ($value -ge 0x61 -and $value -le 0x69) {$value -= 0x30}
+        if ($Keys -contains $value) {return $value}
+        if ($Back -and ($value -eq 0x51 -or $value -eq 0x1B)) {return 0x51}
+        if ($value -ge 0x31 -and $value -lt 0x31 + $Max) {return $value}
+    }
+}
+
+function DefenderStatus {
+    param ([switch]$Preferences)
+
+    if ($Preferences) {
+        $value = (Get-ItemProperty 'HKLM:\SOFTWARE\RapidOS\Defender\Preferences' -Name 'Startup' -EA 0).Startup
+        if ($null -eq $value) {$value = (Get-ItemProperty 'HKLM:\SOFTWARE\RapidOS\Defender' -Name 'Startup' -EA 0).Startup}
+        if ($null -eq $value) {
+            $item = Get-ItemProperty 'HKLM:\SOFTWARE\RapidOS\Settings\WindowsSecurity' -EA 0
+            $value = $item.Startup
+            if ($null -eq $value) {$value = $item.TrayStartup}
+        }
+        switch ($value) {
+            0 {return 'Standard'}
+            2 {return 'Removed'}
+            default {return 'Delayed'}
+        }
+    }
+
+    $val = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\WinDefend' -Name 'Start' -EA 0).Start
+    $cab = Get-WindowsPackage -Online -EA 0 | ? {$_.PackageName -like '*AntiBlocker*' -or $_.PackageName -like '*Defender*'}
+    $rpc = $true
+    try {Get-MpComputerStatus -EA 1 >$null} catch {$rpc = $false}
+
+    if ($cab -or $val -eq 4) {$global:status = 'disabled'}
+    elseif ($val -lt 4 -and !$rpc -and !$global:safemode) {$global:status = 'corrupted'}
+    else {$global:status = 'enabled'}
+}
+
+function Startup {
+    param ([ValidateSet('Delayed', 'Standard', 'Removed', 'Disabled', 'Enabled', 'Preserve')][string]$Setting)
+
+    $handle = [Threading.Mutex]::new($false, 'Global\Startup')
+    $owned = $false
+    try {
+        try {$owned = $handle.WaitOne(30000)} catch [Threading.AbandonedMutexException] {$owned = $true}
+        if (!$owned) {throw [TimeoutException]::new('Another Windows Security startup change is still running. Try again.')}
+
+        $reg = 'HKLM:\SOFTWARE\RapidOS\Defender'
+        if ($setting -eq 'Preserve') {
+            Edit-Registry -Path ($reg + '\Preferences') -Name 'Startup' -Type DWord -Value ([array]::IndexOf(@('Standard', 'Delayed', 'Removed'), (DefenderStatus -Preferences))) -EA 1
+            return 0
+        }
+        $enabled = $setting -eq 'Enabled'
+        $disabled = $setting -eq 'Disabled'
+        if ($enabled) {$setting = DefenderStatus -Preferences}
+        if ($setting -eq 'Delayed') {
+            $act = New-ScheduledTaskAction -Execute ($env:SystemRoot + '\System32\SecurityHealthSystray.exe')
+            $trig = New-CimInstance -CimClass (Get-CimClass MSFT_TaskLogonTrigger Root/Microsoft/Windows/TaskScheduler -EA 1) -ClientOnly -Property @{Enabled = $true; Delay = 'PT15S'}
+            if ($enabled) {$trig = @($trig, (New-ScheduledTaskTrigger -Once -At (Get-Date).AddSeconds(15)))}
+            $prin = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545'
+            $set = New-ScheduledTaskSettingsSet -MultipleInstances Parallel -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+            Register-ScheduledTask -TaskName 'SecurityHealthSystray' -TaskPath '\' -Action $act -Trigger $trig -Principal $prin -Settings $set -Description 'Starts the Windows Security notification icon 15 seconds after sign-in.' -Force -EA 1 >$null
+        }
+
+        Edit-Registry -Path 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run' -Name 'SecurityHealth' -Remove -EA 0
+        foreach ($item in (gci Registry::HKU -EA 0)) {
+            if ($item.PSChildName.EndsWith('_Classes')) {continue}
+            Edit-Registry -Path ('HKU\' + $item.PSChildName + '\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run') -Name 'SecurityHealth' -Remove -EA 0
+        }
+
+        if ($setting -ne 'Delayed') {
+            $task = Get-ScheduledTask -TaskPath '\' -EA 0 | ? {$_.TaskName -eq 'SecurityHealthSystray'}
+            if ($task) {$task | Unregister-ScheduledTask -Confirm:$false -EA 1}
+        }
+        switch ($setting) {
+            'Standard' {
+                Edit-Registry -Path 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name 'SecurityHealth' -Type ExpandString -Value '%windir%\system32\SecurityHealthSystray.exe' -EA 1
+            }
+            default {
+                Edit-Registry -Path 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name 'SecurityHealth' -Remove -EA 1
+            }
+        }
+        $value = if ($disabled) {DefenderStatus -Preferences} else {$setting}
+        Edit-Registry -Path ($reg + '\Preferences') -Name 'Startup' -Type DWord -Value ([array]::IndexOf(@('Standard', 'Delayed', 'Removed'), $value)) -EA 1
+        if (($enabled -or $disabled) -and (Get-ItemProperty $reg -Name 'Executed' -EA 0).Executed) {
+            foreach ($value in ((Get-Item $reg -EA 0).GetValueNames() | ? {$_ -ne 'CurrentLogDir'})) {Edit-Registry -Path $reg -Name $value -Remove -EA 0}
+        }
+    } finally {
+        if ($owned) {$handle.ReleaseMutex()}
+        $handle.Dispose()
+    }
+    switch ($setting) {
+        'Delayed' {Write-Host "`n15 seconds after sign-in. Protection settings stay the same."}
+        'Standard' {Write-Host "`nStandard Windows startup at sign-in. Protection settings stay the same."}
+        'Removed' {Write-Host "`nNo automatic icon startup. Protection settings stay the same."}
+    }
+    return 0
+}
+
+if ($tray) {
+    try {[Environment]::Exit((Startup $tray))}
+    catch [TimeoutException] {Write-Error $_.Exception.Message; [Environment]::Exit(4)}
+    catch {Write-Error $_.Exception.Message; [Environment]::Exit(6)}
+}
+
 $global:safemode = Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Control\SafeBoot\Option'
 if (!$silent -and !$global:safemode) {
-    Add-Type @"
-    using System; using System.Runtime.InteropServices;
-    public class ConsoleManager {
+    Add-Type @'
+    using System;
+    using System.Runtime.InteropServices;
+    public static class ConsoleManager {
         [DllImport("kernel32.dll")] public static extern IntPtr GetStdHandle(int nStdHandle);
         [DllImport("kernel32.dll")] public static extern bool GetConsoleMode(IntPtr hConsoleHandle, out uint lpMode);
         [DllImport("kernel32.dll")] public static extern bool SetConsoleMode(IntPtr hConsoleHandle, uint dwMode);
-        public static void QuickEditOFF() {IntPtr hConIn = GetStdHandle(-10); uint m; if(GetConsoleMode(hConIn, out m)) SetConsoleMode(hConIn, (m | 0x80U) & ~0x40U);}
-        public static void QuickEditON() {IntPtr hConIn = GetStdHandle(-10); uint m; if(GetConsoleMode(hConIn, out m)) SetConsoleMode(hConIn, (m | 0x40U) & ~0x80U);}
+        public static void QuickEditOFF() {IntPtr h = GetStdHandle(-10); uint m; if (GetConsoleMode(h, out m)) SetConsoleMode(h, (m | 0x80U) & ~0x40U);}
+        public static void QuickEditON() {IntPtr h = GetStdHandle(-10); uint m; if (GetConsoleMode(h, out m)) SetConsoleMode(h, (m | 0x40U) & ~0x80U);}
     }
-"@
+'@
     function QuickEditOFF {[ConsoleManager]::QuickEditOFF()}
     function QuickEditON {[ConsoleManager]::QuickEditON()}
 } else {function QuickEditOFF {}; function QuickEditON {}}
 
 function AdjustDesign {
-    Add-Type @"
-    using System; using System.Runtime.InteropServices;
-    public class ConsoleDesign {
+    Add-Type @'
+    using System;
+    using System.Runtime.InteropServices;
+    public static class ConsoleDesign {
         [DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
         [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr hWnd, int X, int Y, int nWidth, int nHeight, bool bRepaint);
         [DllImport("kernel32.dll")] public static extern IntPtr GetStdHandle(int nStdHandle);
@@ -70,7 +196,7 @@ function AdjustDesign {
             SetCurrentConsoleFontEx(GetStdHandle(STD_OUTPUT_HANDLE), false, ref info);
         }
     }
-"@
+'@ *>$null
     Add-Type -AssemblyName System.Windows.Forms
     $host.PrivateData.WarningBackgroundColor = "Black"
     $host.PrivateData.ErrorBackgroundColor = "Black"
@@ -121,29 +247,37 @@ function Write-Block {
 
     $spaces = ' ' * $Indent
     $line = if ($Description) {"{0,-$TitleWidth}" -f $Title + $Separator + $Description} else {$Title}
+    $plain = "$spaces$LeftBracket$Content$RightBracket $line"
 
-    $ansi = @{
-        'Black'=30;'DarkBlue'=34;'DarkGreen'=32;'DarkCyan'=36;'DarkRed'=31;'DarkMagenta'=35;'DarkYellow'=33;'Gray'=37
-        'DarkGray'=90;'Blue'=94;'Green'=92;'Cyan'=96;'Red'=91;'Magenta'=95;'Yellow'=93;'White'=97
+    $bg = try {$host.UI.RawUI.BackgroundColor} catch {[ConsoleColor]::Black}
+    if ([int]$bg -lt 0) {$bg = [ConsoleColor]::Black}
+
+    if (![Console]::IsOutputRedirected -and !$script:logging) {
+        $host.UI.Write([ConsoleColor]$TextColor, $bg, $spaces)
+        $host.UI.Write([ConsoleColor]$BracketColor, $bg, $LeftBracket)
+        $host.UI.Write([ConsoleColor]$ContentColor, $bg, $Content)
+        $host.UI.Write([ConsoleColor]$BracketColor, $bg, $RightBracket)
+        $host.UI.WriteLine([ConsoleColor]$TextColor, $bg, " $line")
+    } else {
+        $color = if ($ContentColor -ne 'White') {$ContentColor} else {$TextColor}
+        Write-Host $plain -F $color
     }
-    $e = [char]27
-    $cB = if ($ansi.ContainsKey($BracketColor)) {"$e[$($ansi[$BracketColor])m"} else {"$e[97m"}
-    $cC = if ($ansi.ContainsKey($ContentColor)) {"$e[$($ansi[$ContentColor])m"} else {"$e[97m"}
-    $cT = if ($ansi.ContainsKey($TextColor)) {"$e[$($ansi[$TextColor])m"} else {"$e[97m"}
-    $rst = "$e[0m"
-
-    Write-Host "$spaces$cB$LeftBracket$cC$Content$cB$RightBracket $cT$line$rst"
     if (!$Prompt) {return}
 
-    Write-Host "$spaces    ${e}[90mPress ${e}[92m[Y]${e}[90m/${e}[91m[N]${e}[90m: ${e}[0m" -NoNewline
+    if (![Console]::IsOutputRedirected) {
+        $host.UI.Write([ConsoleColor]::DarkGray, $bg, "$spaces    Press ")
+        $host.UI.Write([ConsoleColor]::Green, $bg, '[Y]')
+        $host.UI.Write([ConsoleColor]::DarkGray, $bg, '/')
+        $host.UI.Write([ConsoleColor]::Red, $bg, '[N]')
+        $host.UI.Write([ConsoleColor]::DarkGray, $bg, ': ')
+    } else {
+        Write-Host "$spaces    Press [Y]/[N]: " -F DarkGray -NoNewline
+    }
     $host.UI.RawUI.FlushInputBuffer()
     while ($true) {
-        if ($host.UI.RawUI.KeyAvailable) {
-            $k = $host.UI.RawUI.ReadKey('NoEcho,IncludeKeyDown')
-            if ($k.VirtualKeyCode -eq 0x59) {Write-Host 'Yes' -F Green; Write-Host ''; return $true}
-            if ($k.VirtualKeyCode -eq 0x4E) {Write-Host 'No' -F Red; Write-Host ''; return $false}
-        }
-        Start-Sleep -m 50
+        $k = $host.UI.RawUI.ReadKey('NoEcho,IncludeKeyDown')
+        if ($k.VirtualKeyCode -eq 0x59) {Write-Host 'Yes' -F Green; Write-Host ''; return $true}
+        if ($k.VirtualKeyCode -eq 0x4E) {Write-Host 'No' -F Red; Write-Host ''; return $false}
     }
 }
 
@@ -156,110 +290,156 @@ function Init-Log {
         Edit-Registry -Path $reg -Name 'CurrentLogDir' -Value $dir
     }
     Start-Transcript -Path "$dir\DefenderSwitcher.log" -Append -Force *>$null
-}
-
-function DefenderStatus {
-    $val = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\WinDefend' -Name 'Start' -EA 0).Start
-    $cab = Get-WindowsPackage -Online -EA 0 | ? {$_.PackageName -match 'AntiBlocker|Defender'}
-    $rpc = $true
-    try {Get-MpComputerStatus -EA 1 >$null} catch {$rpc = $false}
-
-    if ($cab -or $val -eq 4) {$global:status = 'disabled'}
-    elseif ($val -lt 4 -and !$rpc -and !$global:safemode) {$global:status = 'corrupted'}
-    else {$global:status = 'enabled'}
+    $script:logging = $true
 }
 
 function MainMenu {
-    cls
-    DefenderStatus
-    Write-Host "`n`n`n`n"
-    Write-Host "         ______________________________________________________________" -F DarkGray
-    Write-Host
-    Write-Host "                               Defender Switcher"
-    Write-Host
-    Write-Host "                                Current Status:" -F Yellow
-    if ($status -eq "enabled")
-    {Write-Host "                          Windows Defender is ENABLED" -F Green}
-    elseif ($status -eq "corrupted")
-    {Write-Host "                         Windows Defender is CORRUPTED" -F Yellow}
-else{Write-Host "                          Windows Defender's DISABLED" -F Red}
-    Write-Host "               __________________________________________________" -F DarkGray
-    Write-Host
-    Write-Host "                               Choose an option:" -F Yellow
-    Write-Block -Content "1" -Title "Enable Windows Defender" -Description "Restore Protection" -Indent 15 -TitleWidth 24
-    Write-Block -Content "2" -Title "Disable Windows Defender" -Description "Turn Off Protection" -Indent 15 -TitleWidth 24
-    Write-Block -Content "3" -Title "Information" -Description "Useful Information" -Indent 15 -TitleWidth 24
-    Write-Block -Content "4" -Title "Exit" -Description "Close Program" -Indent 15 -TitleWidth 24
-    Write-Host
-    Write-Host "               __________________________________________________" -F DarkGray
-    Write-Host
-    Write-Host "              Choose a menu option using your keyboard [1,2,3,4] :" -F Green
-    Write-Host
-    Write-Host "         ______________________________________________________________" -F DarkGray
-    Write-Host
+    while ($true) {
+        cls
+        DefenderStatus
+        Write-Host "`n`n`n`n"
+        Write-Host '         ______________________________________________________________' -F DarkGray
+        Write-Host
+        Write-Host '                               Defender Switcher'
+        Write-Host
+        Write-Host "                                Current Status:" -F Yellow
+if($status -eq "enabled"){
+        Write-Host "                          Windows Defender is ENABLED" -F Green}
+elseif($status -eq "corrupted"){
+        Write-Host "                         Windows Defender is CORRUPTED" -F Yellow}
+else{   Write-Host "                          Windows Defender's DISABLED" -F Red}
+        Write-Host '               __________________________________________________' -F DarkGray
+        Write-Host
+        Write-Block -Content '1' -Title 'Enable Defender' -Description 'Restore protection' -Indent 15
+        Write-Block -Content '2' -Title 'Disable Defender' -Description 'Turn off protection' -Indent 15
+        Write-Host
+        Write-Block -Content '3' -Title 'Notification icon' -Description 'Choose startup timing' -Indent 15
+        Write-Block -Content '4' -Title 'Information' -Description 'Credits and links' -Indent 15
+        Write-Block -Content '5' -Title 'Exit' -Description 'Close program' -Indent 15
+        Write-Host
+        Write-Host '               __________________________________________________' -F DarkGray
+        Write-Host
+        Write-Host '              Choose a menu option using your keyboard [1,2,3,4,5] :' -F Green
+        Write-Host
+        Write-Host '         ______________________________________________________________' -F DarkGray
 
-    QuickEditOFF
-
-    $host.UI.RawUI.FlushInputBuffer()
-    $vk = 0
-    while ($vk -lt 0x31 -or $vk -gt 0x34) {
-        if ($host.UI.RawUI.KeyAvailable) {
-            $vk = $host.UI.RawUI.ReadKey('NoEcho,IncludeKeyDown').VirtualKeyCode
+        QuickEditOFF
+        switch (Choice 5) {
+            0x31 {EnableDefender}
+            0x32 {DisableDefender}
+            0x33 {Settings}
+            0x34 {ShowInformation}
+            0x35 {return}
         }
-        Start-Sleep -m 100
     }
-    switch ($vk) {
-        0x31 {EnableDefender}
-        0x32 {DisableDefender}
-        0x33 {ShowInformation}
-        0x34 {Start-Sleep -m 300; exit}
+}
+
+function Settings {
+    while ($true) {
+        cls
+        $value = DefenderStatus -Preferences
+        Write-Host "`n`n`n"
+        Write-Host '         ______________________________________________________________' -F DarkGray
+        Write-Host
+        Write-Host '                               Defender Switcher'
+        Write-Host
+        Write-Host '               Windows Security notification icon' -F Yellow
+        Write-Host
+        Write-Host "               Saved method: $value"
+        Write-Host
+        Write-Host '               Delayed startup gives its services time to initialize.' -F DarkGray
+        Write-Host '               Your antivirus protection settings stay the same.' -F DarkGray
+        Write-Host
+        Write-Block -Content '1' -Title 'Start after 15 seconds' -Description 'RapidOS default' -Indent 15
+        Write-Block -Content '2' -Title 'Start at sign-in' -Description 'Windows default' -Indent 15
+        Write-Block -Content '3' -Title 'Remove icon startup' -Description 'No automatic launch' -Indent 15
+        Write-Host
+        Write-Block -Content 'b' -Title 'But why?' -Indent 15
+        Write-Block -Content 'q' -Title 'Back to the main menu' -Indent 15
+        Write-Host
+        Write-Host '               __________________________________________________' -F DarkGray
+        Write-Host
+        Write-Host '               Choose an option [1,2,3,b,q]. Esc also goes back.' -F Green
+        Write-Host
+        Write-Host '         ______________________________________________________________' -F DarkGray
+
+        QuickEditOFF
+        $option = Choice 3 -Back -Keys 0x42
+        if ($option -eq 0x51) {return}
+        if ($option -eq 0x42) {
+            cls
+            Write-Host "`n`n`n"
+            Write-Host '         ______________________________________________________________' -F DarkGray
+            Write-Host
+            Write-Host '                               Defender Switcher'
+            Write-Host
+            Write-Host '           But why?' -F Yellow
+            Write-Host
+            Write-Host '           The icon and protection services start separately.'
+            Write-Host "           With RapidOS's faster startup, the icon can open before"
+            Write-Host '           the services finish initializing and show temporary warnings.'
+            Write-Host
+            Write-Host '           RapidOS starts the icon 15 seconds after sign-in.'
+            Write-Host '           This gives its services time to start.'
+            Write-Host
+            Write-Host '           This changes when the icon appears.'
+            Write-Host '           Your antivirus protection settings stay the same.'
+            Write-Host
+            Write-Host '           Choose Start at sign-in to use the standard Windows method.' -F DarkGray
+            Write-Host
+            Write-Host '               __________________________________________________' -F DarkGray
+            Write-Host
+            Write-Block -Content 'q' -Title 'Back to icon settings' -Indent 15
+            Write-Host '               Press Q or Esc to go back.' -F Green
+            Write-Host
+            Write-Host '         ______________________________________________________________' -F DarkGray
+            Choice 0 -Back >$null
+            continue
+        }
+        $setting = switch ($option) {0x31 {'Delayed'} 0x32 {'Standard'} 0x33 {'Removed'}}
+        try {Startup $setting} catch {Write-Block -Content 'ERROR' -Title $_.Exception.Message -ContentColor Red}
+        pause
     }
 }
 
 function ShowInformation {
     cls
-    Write-Host "`n`n`n"
-    Write-Host "         ______________________________________________________________" -F DarkGray
+    Write-Host "`n`n"
+    Write-Host '         ______________________________________________________________' -F DarkGray
     Write-Host
-    Write-Host "                               Defender Switcher"
+    Write-Host '                               Defender Switcher'
     Write-Host
-    Write-Host "               Credits:" -F Yellow
+    Write-Host '               Credits' -F Yellow
     Write-Host
-    Write-Block -Content "1" -Title "Achilles Script" -Indent 15
-    Write-Block -Content "2" -Title "AveYo's TI elevation" -Indent 15
-    Write-Block -Content "3" -Title "MAS-based design" -Indent 15
+    Write-Block -Content '1' -Title 'Achilles Script' -Description 'Defender tools' -Indent 15
+    Write-Block -Content '2' -Title "AveYo's launcher" -Description 'TI elevation' -Indent 15
+    Write-Block -Content '3' -Title 'MAS project' -Description 'Console layout' -Indent 15
     Write-Host
-    Write-Host "               __________________________________________________" -F DarkGray
+    Write-Host '               __________________________________________________' -F DarkGray
     Write-Host
-    Write-Host "               Our links:" -F Yellow
+    Write-Host '               Project links' -F Yellow
     Write-Host
-    Write-Block -Content "4" -Title "GitHub" -Indent 15
-    Write-Block -Content "5" -Title "Discord" -Indent 15
-    Write-Block -Content "6" -Title "Website" -Indent 15
+    Write-Block -Content '4' -Title 'Defender Switcher' -Description 'Wistful memory' -Indent 15
+    Write-Block -Content '5' -Title 'RapidOS discord' -Description 'Community' -Indent 15
+    Write-Block -Content '6' -Title 'RapidOS website' -Description 'Guides and downloads' -Indent 15
     Write-Host
-    Write-Host "               __________________________________________________" -F DarkGray
+    Write-Host '               __________________________________________________' -F DarkGray
     Write-Host
-    Write-Host "           Choose a menu option using your keyboard [1,2,3,4,5,6,q] :" -F Green
+    Write-Block -Content 'q' -Title 'Back to the main menu' -Indent 15
     Write-Host
-    Write-Host "         ______________________________________________________________" -F DarkGray
+    Write-Host '               Choose an option [1,2,3,4,5,6,q]. Esc also goes back.' -F Green
+    Write-Host
+    Write-Host '         ______________________________________________________________' -F DarkGray
 
-    $host.UI.RawUI.FlushInputBuffer()
-    $vk = 0
-    while ($vk -ne 0x51) {
-        while (($vk -lt 0x31 -or $vk -gt 0x36) -and $vk -ne 0x51) {
-            if ($host.UI.RawUI.KeyAvailable) {
-                $vk = $host.UI.RawUI.ReadKey('NoEcho,IncludeKeyDown').VirtualKeyCode
-            }
-            Start-Sleep -m 100
-        }
-        switch ($vk) {
-            0x31 {Start-Process "https://github.com/lostzombie/AchillesScript"}
-            0x32 {Start-Process "https://github.com/AveYo/LeanAndMean"}
-            0x33 {Start-Process "https://github.com/massgravel/Microsoft-Activation-Scripts"}
-            0x34 {Start-Process "https://github.com/instead1337/Defender-Switcher"}
-            0x35 {Start-Process "https://discord.rapid-community.ru"}
-            0x36 {Start-Process "https://rapid-community.ru"}
-            0x51 {MainMenu; return}
+    while ($true) {
+        switch (Choice 6 -Back) {
+            0x31 {Start-Process 'https://github.com/lz57005/AchillesScript'}
+            0x32 {Start-Process 'https://github.com/AveYo/LeanAndMean'}
+            0x33 {Start-Process 'https://github.com/massgravel/Microsoft-Activation-Scripts'}
+            0x34 {Start-Process 'https://github.com/instead1337/Defender-Switcher'}
+            0x35 {Start-Process 'https://discord.rapid-community.ru'}
+            0x36 {Start-Process 'https://rapid-community.ru'}
+            0x51 {return}
         }
     }
 }
@@ -278,9 +458,9 @@ function EnableDefender {
     }
     if ($interactive) {
         pause
-        MainMenu
+        return
     } else {
-        exit
+        [Environment]::Exit(0)
     }
 }
 
@@ -298,9 +478,9 @@ function DisableDefender {
     }
     if ($interactive) {
         pause
-        MainMenu
+        return
     } else {
-        exit
+        [Environment]::Exit(0)
     }
 }
 
@@ -322,6 +502,8 @@ function Safeboot {
         $verb_base = "disable"
     }
 
+    try {[void](Startup 'Preserve')} catch {Write-Warning $_.Exception.Message}
+
     $reg = 'HKLM:\SOFTWARE\RapidOS\Defender'
     $work = "$env:SystemRoot\RapidScripts\DefenderSwitcher"
 
@@ -329,24 +511,24 @@ function Safeboot {
         if (Test-Path $reg) {
             $entry = (Get-ItemProperty -Path $reg -Name "SafeBootGuid" -EA 0).SafeBootGuid
             if ($entry) {
-                bcdedit /enum $entry 2>&1 | Out-Null
+                bcdedit /enum $entry *>$null
                 if ($LASTEXITCODE -eq 0) {
                     Write-Block -Content "INFO" -Title "$verb_ing Microsoft Defender will take effect after restart."
                     Edit-Registry -Path 'HKLM\SOFTWARE\Microsoft\WindowsUpdate\CommitStatus' -Name 'NoCommit' -Type DWord -Value 1
                     if ($interactive) {
-                        if (Write-Block -Prompt -Title 'Restart system now?') {shutdown /r /f /t 0} else {MainMenu}
+                        if (Write-Block -Prompt -Title 'Restart system now?') {shutdown /r /f /t 0} else {return}
                     } elseif (!$delayedrestart) {shutdown /r /f /t 0}
-                    exit
+                    [Environment]::Exit(0)
                 }
             }
 
             $config = Get-ItemProperty -Path $reg -EA 0
             if ($config.SvcName) {
                 Edit-Registry -Path "HKLM\SYSTEM\CurrentControlSet\Control\SafeBoot\Minimal\$($config.SvcName)" -Remove
-                sc.exe delete $config.SvcName 2>&1 | Out-Null
+                sc.exe delete $config.SvcName *>$null
                 del "$work\$($config.SvcName).exe" -Force *>$null
             }
-            Edit-Registry -Path $reg -Remove
+            foreach ($value in (Get-Item $reg).GetValueNames()) {Edit-Registry -Path $reg -Name $value -Remove}
         }
     }
 
@@ -469,21 +651,39 @@ function Safeboot {
         Edit-Registry -Path $reg -Name "SyncMutex" -Value $obj
         Edit-Registry -Path $reg -Name "SvcName" -Value $random
 
-        $timeout = (bcdedit /enum "{bootmgr}" 2>$null | Select-String -Pattern 'timeout' -SimpleMatch | Select -First 1 | % {($_ -replace '.*timeout\s+','').Trim()}) -join ''
-        $displaybootmenu = (bcdedit /enum "{bootmgr}" 2>$null | Select-String -Pattern 'displaybootmenu' -SimpleMatch | Select -First 1 | % {($_ -replace '.*displaybootmenu\s+','').Trim()}) -join ''
-        $defaultGuid = (bcdedit /v 2>$null | Select-String -Pattern 'default\s+(\{[a-f0-9\-]+\})' | Select -First 1 | % {$_.Matches[0].Groups[1].Value}) -join ''
+        $timeout = ''; $displaybootmenu = ''
+        foreach ($line in (bcdedit /enum '{bootmgr}' 2>$null)) {
+            $parts = $line.Split([char[]]" `t", 2, [StringSplitOptions]::RemoveEmptyEntries)
+            if ($parts.Count -ne 2) {continue}
+            if ($parts[0] -eq 'timeout' -and !$timeout) {$timeout = $parts[1].Trim()}
+            elseif ($parts[0] -eq 'displaybootmenu' -and !$displaybootmenu) {$displaybootmenu = $parts[1].Trim()}
+        }
 
-        if ($timeout) {Edit-Registry -Path $reg -Name "Timeout" -Type DWord -Value $timeout} else {Edit-Registry -Path $reg -Name "Timeout" -Type DWord -Value 30}
-        if ($displaybootmenu) {Edit-Registry -Path $reg -Name "DisplayBootMenu" -Value $displaybootmenu} else {Edit-Registry -Path $reg -Name "DisplayBootMenu" -Value "DELETE"}
-        if ($defaultGuid) {Edit-Registry -Path $reg -Name "DefaultGuid" -Value $defaultGuid}
+        $defaultguid = ''
+        foreach ($line in (bcdedit /v 2>$null)) {
+            $parts = $line.Split([char[]]" `t", 2, [StringSplitOptions]::RemoveEmptyEntries)
+            if ($parts.Count -ne 2 -or $parts[0] -ne 'default') {continue}
+            $guid = [Guid]::Empty
+            if ([Guid]::TryParse($parts[1].Trim(), [ref]$guid)) {$defaultguid = '{' + $guid + '}'; break}
+        }
 
-        $guid = (cmd /c 'bcdedit /copy {current} /d "Safe Mode"' 2>$null | Select-String "\{[a-f0-9\-]+\}" | Select -First 1) -replace ".*(\{[a-f0-9\-]+\}).*", '$1'
+        if (!$timeout) {$timeout = 30}
+        if (!$displaybootmenu) {$displaybootmenu = 'DELETE'}
+        Edit-Registry -Path $reg -Name "Timeout" -Type DWord -Value $timeout
+        Edit-Registry -Path $reg -Name "DisplayBootMenu" -Value $displaybootmenu
+        if ($defaultguid) {Edit-Registry -Path $reg -Name "DefaultGuid" -Value $defaultguid}
+
+        $guid = ''
+        $copy = cmd /c 'bcdedit /copy {current} /d "Safe Mode"' 2>$null | ? {$_ -like '*{????????-????-????-????-????????????}*'} | Select -First 1
+        if (!$copy) {$copy = cmd /c 'bcdedit /copy {default} /d "Safe Mode"' 2>$null | ? {$_ -like '*{????????-????-????-????-????????????}*'} | Select -First 1}
+        if ($copy) {
+            $guid = '{' + $copy.Split('{')[-1].Split('}')[0] + '}'
+            $parsed = [Guid]::Empty
+            if (![Guid]::TryParse($guid, [ref]$parsed)) {$guid = ''}
+        }
         if (!$guid) {
-            $guid = (cmd /c 'bcdedit /copy {default} /d "Safe Mode"' 2>$null | Select-String "\{[a-f0-9\-]+\}" | Select -First 1) -replace ".*(\{[a-f0-9\-]+\}).*", '$1'
-            if (!$guid) {
-                Write-Block -Content "ERROR" -Title "Safe boot configuration failed." -ContentColor "Red"
-                if ($interactive) {pause; MainMenu} else {[Environment]::Exit(0)}
-            }
+            Write-Block -Content "ERROR" -Title "Safe boot configuration failed." -ContentColor "Red"
+            if ($interactive) {return} else {[Environment]::Exit(5)}
         }
         Edit-Registry -Path $reg -Name "SafeBootGuid" -Value $guid
 
@@ -492,7 +692,7 @@ function Safeboot {
         if ($LASTEXITCODE -ne 0) {bcdedit /set safeboot minimal 2>&1 | Out-Null}
         if ($LASTEXITCODE -ne 0) {
             Write-Block -Content "ERROR" -Title "Failed to enable safe boot." -ContentColor "Red"
-            if ($interactive) {pause; MainMenu} else {[Environment]::Exit(0)}
+            if ($interactive) {return} else {[Environment]::Exit(5)}
         }
 
         bcdedit /set $guid device partition=$env:SystemDrive 2>&1 | Out-Null
@@ -510,9 +710,9 @@ function Safeboot {
         # === Scripts & Service ===
         $script = $PSCommandPath
         $ps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
-        $argsList = "-EP Bypass -File `"$script`" $av_param"
-        $cmd = "`"$ps`" $argsList"
-        $literal = $argsList.Replace('"', '""')
+        $arg = "-EP Bypass -File `"$script`" $av_param"
+        $cmd = "`"$ps`" $arg"
+        $literal = $arg.Replace('"', '""')
 
         $code = @'
 using System; using System.Runtime.InteropServices; using System.ServiceProcess; using System.Threading; using Microsoft.Win32;
@@ -551,28 +751,30 @@ public sealed class Service : ServiceBase {
             Add-Type $code -OutputAssembly $exe -ReferencedAssemblies 'System', 'System.ServiceProcess' -EA 1
             sc.exe delete $random 2>&1 | Out-Null
             sc.exe create $random type= own start= auto error= ignore obj= "LocalSystem" binPath= "$exe" 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) {throw [ComponentModel.Win32Exception]::new($LASTEXITCODE)}
             reg add "HKLM\SYSTEM\CurrentControlSet\Control\SafeBoot\Minimal\$random" /ve /t REG_SZ /d "Service" /f 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) {throw 'Safe boot service registration failed.'}
         } catch {
-            Write-Block -Content "ERROR" -Title "Failed to compile service. Aborting safe boot." -ContentColor "Red"
+            Write-Block -Content "ERROR" -Title $_.Exception.Message -ContentColor "Red"
 
             Edit-Registry -Path "HKLM\SYSTEM\CurrentControlSet\Control\SafeBoot\Minimal\$random" -Remove
             sc.exe delete $random 2>&1 | Out-Null
             del $exe -Force *>$null
-            if ($displaybootmenu -eq "DELETE") {bcdedit /deletevalue {bootmgr} displaybootmenu 2>&1 | Out-Null} else {bcdedit /set {bootmgr} displaybootmenu $displaybootmenu 2>&1 | Out-Null}
+            if ($displaybootmenu -eq "DELETE") {bcdedit /deletevalue "{bootmgr}" displaybootmenu 2>&1 | Out-Null} else {bcdedit /set "{bootmgr}" displaybootmenu $displaybootmenu 2>&1 | Out-Null}
             bcdedit /timeout $timeout 2>&1 | Out-Null
-            bcdedit /default $defaultGuid 2>&1 | Out-Null
+            bcdedit /default $defaultguid 2>&1 | Out-Null
             bcdedit /delete $guid /f 2>&1 | Out-Null
 
-            Edit-Registry -Path $reg -Remove
+            foreach ($value in (Get-Item $reg).GetValueNames()) {Edit-Registry -Path $reg -Name $value -Remove}
 
-            if ($interactive) {pause; MainMenu} else {[Environment]::Exit(0)}
+            if ($interactive) {return} else {[Environment]::Exit(5)}
         }
 
         Edit-Registry -Path "HKLM\SYSTEM\Setup" -Name "SetupType" -Type DWord -Value 1
         Edit-Registry -Path "HKLM\SYSTEM\Setup" -Name "CmdLine" -Type String -Value $cmd
         Edit-Registry -Path "HKLM\SYSTEM\CurrentControlSet\Control\SafeBoot\Minimal\WinDefend" -Remove
 
-        $bde = Get-BitLockerVolume -MountPoint $env:SystemDrive
+        $bde = Get-BitLockerVolume -MountPoint $env:SystemDrive -EA 0
         if ($bde -and $bde.ProtectionStatus -eq 'On') {
             manage-bde.exe -protectors -disable $env:SystemDrive -RebootCount 2 2>&1 | Out-Null
         }
@@ -589,7 +791,7 @@ public sealed class Service : ServiceBase {
         } else {
             Write-Block -Content "INFO" -Title "$verb_ing Microsoft Defender will take effect after restart."
             Start-Sleep -s 2
-            if ($interactive) {pause; MainMenu} else {[Environment]::Exit(0)}
+            if ($interactive) {return} else {[Environment]::Exit(0)}
         }
     }
     else {
@@ -602,10 +804,11 @@ public sealed class Service : ServiceBase {
             if (!$owned) {try {$owned = $handle.WaitOne(30000)} catch [Threading.AbandonedMutexException] {$owned = $true}}
             if (!$owned) {
                 $handle.Dispose()
-                [Environment]::Exit(0)
+                [Environment]::Exit(4)
             }
         }
 
+        $exit = 0
         try {
             if ((Get-ItemProperty -Path $reg -Name "Executed" -EA 0).Executed) {return}
 
@@ -626,13 +829,13 @@ public sealed class Service : ServiceBase {
                 bcdedit /default $config.DefaultGuid 2>&1 | Out-Null
                 bcdedit /delete $config.SafeBootGuid /f 2>&1 | Out-Null
                 if ($config.DisplayBootMenu -eq "DELETE") {
-                    bcdedit /deletevalue {bootmgr} displaybootmenu 2>&1 | Out-Null
+                    bcdedit /deletevalue "{bootmgr}" displaybootmenu 2>&1 | Out-Null
                 } else {
-                    bcdedit /set {bootmgr} displaybootmenu $config.DisplayBootMenu 2>&1 | Out-Null
+                    bcdedit /set "{bootmgr}" displaybootmenu $config.DisplayBootMenu 2>&1 | Out-Null
                 }
             } else {
                 bcdedit /timeout 15 2>&1 | Out-Null
-                bcdedit /deletevalue {bootmgr} displaybootmenu 2>&1 | Out-Null
+                bcdedit /deletevalue "{bootmgr}" displaybootmenu 2>&1 | Out-Null
             }
 
             if ($Enable) {
@@ -642,7 +845,11 @@ public sealed class Service : ServiceBase {
             }
 
             if ($random) {
-                if ($exe) {Edit-Registry -Path "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce" -Name "DefenderCleanup" -Value "cmd /c del /f /q `"$exe`" & reg delete `"HKLM\SOFTWARE\Microsoft\WindowsUpdate\CommitStatus`" /v NoCommit /f & reg delete `"HKLM\SOFTWARE\RapidOS\Defender`" /f"}
+                if ($exe) {Edit-Registry -Path "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce" -Name "DefenderCleanup" -Value "cmd /c del /f /q `"$exe`" & reg delete `"HKLM\SOFTWARE\Microsoft\WindowsUpdate\CommitStatus`" /v NoCommit /f"}
+
+                # Task Scheduler is not running in safe mode
+                $setting = if ($Enable) {'Enabled'} else {'Disabled'}
+                Edit-Registry -Path "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce" -Name "tray" -Value "powershell -EP Bypass -Win 1 -File `"$env:SystemRoot\RapidScripts\Playbook\Defender.ps1`" -tray $setting"
 
                 sc.exe stop $random 2>&1 | Out-Null
                 Edit-Registry -Path "HKLM\SYSTEM\CurrentControlSet\Control\SafeBoot\Minimal\$random" -Remove
@@ -657,14 +864,18 @@ public sealed class Service : ServiceBase {
                     Write-Block -Content "INFO" -Title "Defender has been $verb_ed."
                 }
                 default {
+                    $exit = 6
                     Write-Block -Content "ERROR" -Title "Failed to $verb_base Defender." -ContentColor "Red"
                 }
             }
-
+        } catch {
+            $exit = 6
+            Write-Block -Content "ERROR" -Title $_.Exception.Message -ContentColor "Red"
+            if (!$silent) {pause}
         } finally {
             if ($owned -and $handle) {$handle.ReleaseMutex()}
             if ($handle) {$handle.Dispose()}
-            [Environment]::Exit(0)
+            [Environment]::Exit($exit)
         }
     }
 }
@@ -819,7 +1030,9 @@ function ProcessDefender {
 
         Edit-Registry -Path "$sc\Notifications" -Name 'DisableNotifications' -Remove
         Edit-Registry -Path "$sc\Virus and threat protection" -Name 'UILockdown' -Remove
-        Edit-Registry -Path 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name 'SecurityHealth' -Type ExpandString -Value '%SystemRoot%\System32\SecurityHealthSystray.exe'
+        if ((DefenderStatus -Preferences) -eq 'Standard') {
+            Edit-Registry -Path 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name 'SecurityHealth' -Type ExpandString -Value '%windir%\system32\SecurityHealthSystray.exe'
+        } else {Edit-Registry -Path 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name 'SecurityHealth' -Remove}
 
         Write-Block -Content 'INFO' -Title 'Enabling SmartScreen...'
         Edit-Registry -Path "$pol\SmartScreen" -Remove
@@ -836,7 +1049,7 @@ function ProcessDefender {
         Edit-Registry -Path 'HKLM\SOFTWARE\Microsoft\Security Center' -Name 'FirewallOverride' -Remove
         Edit-Registry -Path 'HKLM\SOFTWARE\Microsoft\Security Center' -Name 'FirstRunDisabled' -Remove
 
-        $sids = @(gci Registry::HKU | ? {$_.Name -like 'S-1-5-21-*'}) + (Get-Item 'Registry::HKU\.DEFAULT')
+        $sids = @(gci Registry::HKU | ? {$_.PSChildName -like 'S-1-5-21-*' -and $_.PSChildName -notlike '*_Classes'}) + (Get-Item 'Registry::HKU\.DEFAULT')
         foreach ($sid in $sids) {
             $id = $sid.PSChildName
             $path = "Registry::HKU\$id\SOFTWARE\Microsoft\Windows\CurrentVersion\AppHost"
@@ -926,15 +1139,10 @@ function ProcessDefender {
         $nis = "$pol\NIS"
         Edit-Registry -Path $nis -Name 'DisableDatagramProcessing' -Type DWord -Value 1
         Edit-Registry -Path $nis -Name 'DisableProtocolRecognition' -Type DWord -Value 1
-        Edit-Registry -Path "$nis\Consumers\IPS" -Name 'DisableProtocolRecognition' -Type DWord -Value 1
         Edit-Registry -Path "$nis\Consumers\IPS" -Name 'DisableSignatureRetirement' -Type DWord -Value 1
-
-        Edit-Registry -Path "$pol\Policy Manager" -Name 'DisableScanningNetworkFiles' -Type DWord -Value 1
 
         $rtp = "$pol\Real-Time Protection"
         Edit-Registry -Path $rtp -Name 'DisableBehaviorMonitoring' -Type DWord -Value 1
-        Edit-Registry -Path $rtp -Name 'DisableInformationProtectionControl' -Type DWord -Value 1
-        Edit-Registry -Path $rtp -Name 'DisableIntrusionPreventionSystem' -Type DWord -Value 1
         Edit-Registry -Path $rtp -Name 'DisableIOAVProtection' -Type DWord -Value 1
         Edit-Registry -Path $rtp -Name 'DisableOnAccessProtection' -Type DWord -Value 1
         Edit-Registry -Path $rtp -Name 'DisableRawWriteNotification' -Type DWord -Value 1
@@ -1005,7 +1213,7 @@ function ProcessDefender {
         Edit-Registry -Path 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AppHost' -Name 'PreventOverride' -Type DWord -Value 0
         Edit-Registry -Path 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\WTDS\FeatureFlags' -Name 'TelemetryCallsEnabled' -Type DWord -Value 0
 
-        $sids = @(gci Registry::HKU | ? {$_.Name -like 'S-1-5-21-*'}) + (Get-Item 'Registry::HKU\.DEFAULT')
+        $sids = @(gci Registry::HKU | ? {$_.PSChildName -like 'S-1-5-21-*' -and $_.PSChildName -notlike '*_Classes'}) + (Get-Item 'Registry::HKU\.DEFAULT')
         foreach ($sid in $sids) {
             $id = $sid.PSChildName
             $path = "Registry::HKU\$id\SOFTWARE\Microsoft\Windows\CurrentVersion\AppHost"
@@ -1063,7 +1271,7 @@ function ProcessDefender {
         foreach ($key in $rules.Keys) {Edit-Registry -Path $fw -Name $key -Remove}
 
         Write-Block -Content 'INFO' -Title 'Cleaning up leftover data...'
-        del 'HKLM:\SOFTWARE\Microsoft\Windows Security Health\State\Persist' -Recurse -Force 2>&1 | Out-Null
+        Edit-Registry -Path 'HKLM\SOFTWARE\Microsoft\Windows Security Health\State\Persist' -Remove
         del "$env:ProgramData\Microsoft\Windows Defender\Scans\mpenginedb.db" -Force 2>&1 | Out-Null
         del "$env:ProgramData\Microsoft\Windows Defender\Scans\History\Service" -Recurse -Force 2>&1 | Out-Null
 

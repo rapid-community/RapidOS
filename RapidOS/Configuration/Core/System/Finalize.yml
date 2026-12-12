@@ -11,7 +11,8 @@ actions:
   - !powerShell:
       runas: currentUserElevated
       command: >-
-        Edit-Registry -Path 'HKLM\SOFTWARE\RapidOS\Installation' -Name 'SetupUser' -Value ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
+        Edit-Registry -Path 'HKLM\SOFTWARE\RapidOS\Installation' -Name 'SetupUser' -Value ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value);
+        Edit-Registry -Path 'HKLM\SOFTWARE\RapidOS\Installation\Deferred' -Name 'RunId' -Value ([guid]::NewGuid().ToString())
 
   # === Propagate configuration to new users ===
   - !run:
@@ -26,10 +27,10 @@ actions:
       runas: currentUserElevated
       oobe: false
       command: >-
-        $opts = Get-Options; $reg = 'HKLM:\SOFTWARE\RapidOS\Installation\Deferred\Browser'; $install = $env:SystemRoot + '\RapidScripts\Deferred';
-        $apps = 'Brave', 'Chrome', 'Firefox', 'Thorium'; $filters = '*Brave*.exe', '*Chrome*.msi', '*Firefox*.exe', '*Thorium*.exe';
-        $selected = [bool]($opts -match 'install-(brave|chrome|firefox|thorium)');
-        $fallback = if (!$selected) {$f = gci $install -File -EA 0 | ? {$_.Name -match 'Brave|Chrome|Firefox|Thorium'} | Sort LastWriteTime | Select -Last 1; if ($f) {$f.FullName}} else {$null};
+        $opts = Get-Options; $reg = 'HKLM\SOFTWARE\RapidOS\Installation\Deferred\Browser'; $install = $env:SystemRoot + '\RapidScripts\Deferred';
+        $apps = 'Brave', 'Chrome', 'Firefox', 'Helium'; $filters = '*Brave*.exe', '*Chrome*.msi', '*Firefox*.exe', '*Helium*.exe';
+        $selected = [bool]($apps | ? {$opts -contains ('install-' + $_.ToLower())});
+        $fallback = if (!$selected) {$f = gci $install -File -EA 0 | ? {$n = $_.Name; $filters | ? {$n -like $_}} | Sort LastWriteTime | Select -Last 1; if ($f) {$f.FullName}} else {$null};
         for ($i = 0; $i -lt $apps.Count; $i++) {
           $files = @(gci $install -Filter $filters[$i] -EA 0 | Sort LastWriteTime -Desc);
           if ($files.Count -gt 0) {
@@ -44,12 +45,12 @@ actions:
       runas: currentUserElevated
       command: >-
         $q = [char]34; $path = $env:SystemRoot + '\RapidScripts\Playbook\Deferred.ps1'; $vbs = $env:SystemRoot + '\RapidScripts\Deferred\Deferred.vbs';
-        $vbs1 = 'CreateObject(' + $q + 'WScript.Shell' + $q + ').Run ' + $q + 'powershell.exe -NoP -EP Bypass -File ' + $path + $q + ', 0, False';
+        $vbs1 = 'CreateObject(' + $q + 'WScript.Shell' + $q + ').Run ' + $q + 'powershell.exe -EP Bypass -File ' + $path + $q + ', 0, False';
         mkdir ($vbs | Split-Path) -Force *>$null; Set-Content $vbs $vbs1 -Encoding Default *>$null;
         $act = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ($q + $vbs + $q);
         $trig = New-CimInstance -CimClass (Get-CimClass MSFT_TaskLogonTrigger Root/Microsoft/Windows/TaskScheduler) -ClientOnly -Property @{Enabled=$true};
         $prin = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Highest;
-        $set = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries; $set.Hidden = $true;
+        $set = New-ScheduledTaskSettingsSet -MultipleInstances Parallel -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries; $set.Hidden = $true;
         Register-ScheduledTask -TaskName 'Deferred' -Action $act -Trigger $trig -Principal $prin -Settings $set -Force;
         $svc = New-Object -ComObject Schedule.Service; $svc.Connect(); $svc.GetFolder('\').GetTask('Deferred').SetSecurityDescriptor('D:(A;;FA;;;SY)(A;;FA;;;BA)(A;;FRFX;;;AU)', 16)
   
@@ -69,4 +70,10 @@ actions:
       exeDir: true
       wait: true
       exe: 'powershell'
-      args: '-EP Bypass -File .\Cleanup.ps1 -Manual'
+      args: '-EP Bypass -C ".\Cleanup.ps1 -Manual"'
+
+  - !powerShell:
+      runas: currentUserElevated
+      exeDir: true
+      wait: true
+      command: '.\AME.ps1 -Release'

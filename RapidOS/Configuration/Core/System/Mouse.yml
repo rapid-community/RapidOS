@@ -5,17 +5,17 @@ actions:
   - !registryValue:
       path: 'HKCU\Control Panel\Mouse'
       value: 'MouseSpeed'
-      type: REG_DWORD
+      type: REG_SZ
       data: '0'
   - !registryValue:
       path: 'HKCU\Control Panel\Mouse'
       value: 'MouseThreshold1'
-      type: REG_DWORD
+      type: REG_SZ
       data: '0'
   - !registryValue:
       path: 'HKCU\Control Panel\Mouse'
       value: 'MouseThreshold2'
-      type: REG_DWORD
+      type: REG_SZ
       data: '0'
   - !registryValue:
       path: 'HKCU\Control Panel\Mouse'

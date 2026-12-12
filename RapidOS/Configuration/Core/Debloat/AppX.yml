@@ -8,29 +8,25 @@ actions:
   - !powerShell:
       exeDir: true
       wait: true
-      command: |
+      command: >-
         .\AppX.ps1 -Packages @(
-          # === Productivity / Automation ===
           'Microsoft.MicrosoftPowerBIForWindows',
           'Microsoft.PowerAutomateDesktop',
           'MicrosoftCorporationII.MailforSurfaceHub',
           'Microsoft.Todos',
 
-          # === Communication ===
           'Microsoft.SkypeApp',
           'Microsoft.People',
           'Microsoft.Windows.PeopleExperienceHost',
           'Microsoft.549981C3F5F10',
           'microsoft.windowscommunicationsapps',
 
-          # === Games / Ads ===
           'Microsoft.MicrosoftSolitaireCollection',
           'Disney.37853FC22C684',
           'SpotifyAB.SpotifyMusic',
-          'Yandex.Music',
-          'Flipgrid',
+          '*Yandex.Music*',
+          '*Flipgrid*',
 
-          # === System / Tools ===
           'Microsoft.Windows.DevHome',
           'Microsoft.WindowsFeedbackHub',
           'Microsoft.Getstarted',
@@ -39,20 +35,17 @@ actions:
           'Microsoft.Microsoft3DViewer',
           'MicrosoftCorporationII.MicrosoftFamily',
 
-          # === Preinstalled apps ===
           'Microsoft.MSPaint',
-          'MixedReality.Portal',
+          'Microsoft.MixedReality.Portal',
           'Clipchamp.Clipchamp',
           'Microsoft.Whiteboard',
           'Microsoft.Windows.SecureAssessmentBrowser',
           'Microsoft.ZuneVideo',
 
-          # === Bing / News / Ads ===
-          'Microsoft.Advertising',
+          'Microsoft.Advertising*',
           'Microsoft.BingNews',
           'Microsoft.BingWeather',
 
-          # === Maps ===
           'Microsoft.WindowsMaps'
         )
 
@@ -63,17 +56,19 @@ actions:
       wait: true
       command: >-
         $cpu = Get-Specs -CPU;
-        $dualCCD = @('7900X3D', '7950X3D', '9900X3D', '9950X3D');
+        $dualCCD = '7900X3D', '7950X3D', '9900X3D', '9950X3D', '7945HX3D', '9955HX3D';
 
-        if ($cpu -and ($dualCCD | ? {$cpu -match $_})) {
+        if ($cpu -and ($dualCCD | ? {$cpu -like ('*' + $_ + '*')})) {
           Write-Host 'AMD Dual-CCD processor with 3D-Cache found'
         } else {
+          $LASTEXITCODE = 0;
           .\AppX.ps1 -Packages @('Microsoft.XboxGamingOverlay', 'Microsoft.Edge.GameAssist');
+          $ok = $LASTEXITCODE -eq 0;
           Edit-Registry -Path 'HKCU\SOFTWARE\Microsoft\GameBar' -Name 'ShowStartupPanel' -Type DWord -Value 0;
-          Write-Host 'Xbox Game Bar removed'
+          if ($ok) {Write-Host 'Xbox Game Bar removed'}
         }
 
   # === Additional AppX operations ===
-  - !appx: {name: '*Microsoft.Windows.SecHealthUI*', operation: clearCache}
+  - !appx: {name: '*SecHealthUI*', operation: clearCache}
   - !appx: {name: '*MicrosoftWindows.Client.CBS*', operation: clearCache}
   - !appx: {name: '*Microsoft.Windows.Search*', operation: clearCache}

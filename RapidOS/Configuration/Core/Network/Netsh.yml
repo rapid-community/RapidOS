@@ -3,5 +3,4 @@ title: Netsh configuration
 description: Adjusts TCP retransmission and congestion control for improved network
 actions:
   - !run: {exe: 'netsh', args: 'int tcp set global initialRto=2000', showOutput: false}
-  - !run: {exe: 'netsh', args: 'int tcp set global pacingprofile=off', showOutput: false}
   - !run: {exe: 'netsh', args: 'int tcp set heuristics disabled', showOutput: false}

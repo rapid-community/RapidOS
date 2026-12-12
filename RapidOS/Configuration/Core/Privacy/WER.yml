@@ -1,17 +1,17 @@
 ---
 title: Windows Error Reporting (WER) configuration
-description: Blocks the sending of error reports, but leaves the service fully functional
+description: Requests consent for error reports and sets the corporate endpoint to loopback
 actions:
-  # === Disable WER data collection by setting the default user consent to 'never send' ===
+  # === Set WER default consent to 'always ask' ===
   - !registryValue:
-      path: 'HKLM\SOFTWARE\Policies\Microsoft\Windows\Windows Error Reporting'
+      path: 'HKLM\SOFTWARE\Policies\Microsoft\Windows\Windows Error Reporting\Consent'
       value: 'DefaultConsent'
       type: REG_DWORD
-      data: '0'
-    
-  # === Redirect all WER uploads to a non-existent server ===
+      data: '1'
+
+  # === Set corporate WER endpoint to loopback ===
   - !registryValue:
       path: 'HKLM\SOFTWARE\Policies\Microsoft\Windows\Windows Error Reporting'
       value: 'CorporateWERServer'
       type: REG_SZ
-      data: ''
+      data: '127.0.0.1'

@@ -80,19 +80,24 @@ actions:
       value: 'IsResumeAllowed'
       type: REG_DWORD
       data: '0'
-      option: 'disable-sync'
-  - !registryValue:
-      path: 'HKLM\SYSTEM\CurrentControlSet\Control\FeatureManagement\Overrides\8\1387020943'
-      value: 'EnabledState'
-      type: REG_DWORD
-      data: '1'
+      builds: ['>=22000']
       option: 'disable-sync'
   - !registryValue:
       path: 'HKLM\SOFTWARE\Microsoft\PolicyManager\default\Connectivity\DisableCrossDeviceResume'
       value: 'value'
       type: REG_DWORD
       data: '1'
+      builds: ['>=22000']
       option: 'disable-sync'
+  - !powerShell:
+      builds: ['>=22000']
+      option: 'disable-sync'
+      command: >-
+        foreach ($u in (Get-LocalUser | ? {$_.SID.Value -like 'S-1-5-21-*'})) {
+            $p = 'HKLM:\SOFTWARE\Microsoft\PolicyManager\current\' + $u.SID.Value + '\Connectivity';
+            Edit-Registry -Path $p -Name 'DisableCrossDeviceResume' -Type DWord -Value 1;
+            Edit-Registry -Path $p -Name 'DisableCrossDeviceResume_ProviderSet' -Type DWord -Value 1
+        }
 
   # === Disable Microsoft Edge syncing ===
   - !registryValue:
@@ -103,12 +108,10 @@ actions:
       option: 'disable-sync'
 
   # === Forces Sync Center (mobsync.exe) to terminate immediately ===
-  - !registryValue:
-      path: 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\mobsync.exe'
-      value: 'Debugger'
-      type: REG_SZ
-      data: '%SystemRoot%\System32\taskkill.exe'
+  - !powerShell:
       option: 'disable-sync'
+      command: >-
+        Edit-Registry -Path 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\mobsync.exe' -Name 'Debugger' -Value ($env:SystemRoot + '\System32\systray.exe')
 
   # === Disables the OneSyncSvc service (responsible for syncing mail, contacts, calendar, and other user data) ===
   - !service: 

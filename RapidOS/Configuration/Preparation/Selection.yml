@@ -36,10 +36,10 @@ actions:
       option: 'install-firefox'
   - !registryValue:
       path: 'HKLM\SOFTWARE\RapidOS\Installation\Options'
-      value: 'install-thorium'
+      value: 'install-helium'
       type: REG_DWORD
       data: '1'
-      option: 'install-thorium'
+      option: 'install-helium'
   - !registryValue:
       path: 'HKLM\SOFTWARE\RapidOS\Installation\Options'
       value: 'install-chrome'
@@ -48,12 +48,6 @@ actions:
       option: 'install-chrome'
 
   # === System components ===
-  - !registryValue:
-      path: 'HKLM\SOFTWARE\RapidOS\Installation\Options'
-      value: 'install-net3.5'
-      type: REG_DWORD
-      data: '1'
-      option: 'install-net3.5'
   - !registryValue:
       path: 'HKLM\SOFTWARE\RapidOS\Installation\Options'
       value: 'install-directx'

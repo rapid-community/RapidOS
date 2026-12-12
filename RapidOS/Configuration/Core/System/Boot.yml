@@ -13,15 +13,25 @@ actions:
       value: 'WaitforIdleState'
       type: REG_DWORD
       data: '0'
+
+  # === Delayed Windows Security tray startup ===
+  - !powerShell:
+      runas: currentUserElevated
+      exeDir: true
+      wait: true
+      command: >-
+        if ((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\WinDefend' -Name Start -EA 0).Start -ne 4) {.\Defender.ps1 -tray Delayed -silent}
  
   # === Use classic boot menu style ===
   - !run:
+      runas: currentUserElevated
       exe: 'bcdedit'
       args: '/set bootmenupolicy Legacy'
       showOutput: false
 
   # === Disable debugging ===
   - !run:
+      runas: currentUserElevated
       exe: 'bcdedit'
       args: '/set debug no'
       showOutput: false
@@ -29,6 +39,7 @@ actions:
 
   # === Set boot menu timeout to 15 seconds ===
   - !run:
+      runas: currentUserElevated
       exe: 'bcdedit'
       args: '/timeout 15'
       showOutput: false

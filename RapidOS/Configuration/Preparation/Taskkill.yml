@@ -12,6 +12,6 @@ actions:
           'TrustedInstaller', 'TiWorker'
         )
         foreach ($t in $targets) {
-          Stop-Service -Name $t -Force -EA 0 *>$null
+          Stop-Service -Name $t -Force -EA 0
           taskkill /f /im ($t + '.exe') *>$null
         } $global:LASTEXITCODE = 0

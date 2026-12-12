@@ -6,6 +6,12 @@ actions:
   # ===========================
   - !status: {status: 'Preparing...'}
 
+  - !powerShell:
+      runas: currentUserElevated
+      exeDir: true
+      wait: true
+      command: '.\AME.ps1 -Awake'
+
   - !task: {path: 'Preparation\Mount.yml'}
   - !task: {path: 'Preparation\Environment.yml'}
   - !task: {path: 'Preparation\UI.yml'}
@@ -26,10 +32,10 @@ actions:
   - !task: {path: 'Software\Browsers\Brave.yml'}
   - !task: {path: 'Software\Browsers\Chrome.yml'}
   - !task: {path: 'Software\Browsers\Firefox.yml'}
-  - !task: {path: 'Software\Browsers\Thorium.yml'}
+  - !task: {path: 'Software\Browsers\Helium.yml'}
 
   # === Components ===
-  - !task: {path: 'Software\Components\NET3.5.yml'}
+  # - !task: {path: 'Software\Components\NET3.5.yml'}
   - !task: {path: 'Software\Components\DirectX.yml'}
   - !task: {path: 'Software\Components\VCRedist.yml'}
 
@@ -59,7 +65,6 @@ actions:
 
   # === Security ===
   - !task: {path: 'Core\Network\Security\Hardening.yml'}
-  - !task: {path: 'Core\Network\Security\AccessControl.yml'}
   - !task: {path: 'Core\Network\Security\Ciphers.yml'}
   - !task: {path: 'Core\Network\Security\Enumeration.yml'}
   - !task: {path: 'Core\Network\Security\KeyExchange.yml'}
@@ -113,4 +118,3 @@ actions:
   - !task: {path: 'Core\System\Updates.yml'}
   - !task: {path: 'Core\System\Notifications.yml'}
   - !task: {path: 'Core\System\Finalize.yml'}
-  - !task: {path: 'Preparation\Mount.yml'}

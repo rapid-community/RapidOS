@@ -37,10 +37,12 @@ actions:
         layout ($env:SystemDrive + '\Users\Default\AppData\Local\Microsoft\Windows\Shell') $xml;
         ini ($env:SystemDrive + '\Users\Default\AppData\Roaming\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar');
         Refresh -kill;
-        layout ($env:LOCALAPPDATA + '\Microsoft\Windows\Shell') $tbxml;
-        ini ($env:APPDATA + '\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar');
-        Edit-Registry -Path 'HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband' -Remove;
-        Refresh;
+        try {
+          layout ($env:LOCALAPPDATA + '\Microsoft\Windows\Shell') $tbxml;
+          ini ($env:APPDATA + '\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar');
+          Edit-Registry -Path 'HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband' -Remove;
+          if ([int](Get-Specs -Build).Split('.')[0] -ge 22000) {Edit-Registry -Path 'HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' -Name 'ProgrammableTaskbarStatus' -Type DWord -Value 2}
+        } finally {Refresh}
 
   # === Show 'End task' option ===
   - !registryValue:
@@ -55,12 +57,14 @@ actions:
       path: 'HKLM\SOFTWARE\Policies\Microsoft\Windows\Windows Chat'
       value: 'ChatIcon'
       type: REG_DWORD
-      data: '0'
+      data: '2'
+      builds: ['>=22000']
   - !registryValue:
       path: 'HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
       value: 'TaskbarMn'
       type: REG_DWORD
       data: '0'
+      builds: ['>=22000']
 
   # === Remove People Bar ===
   - !registryValue:
@@ -85,6 +89,7 @@ actions:
       value: 'TaskbarDa'
       type: REG_DWORD
       data: '0'
+      builds: ['>=22000']
   - !registryValue:
       path: 'HKLM\SOFTWARE\Policies\Microsoft\Dsh'
       value: 'AllowNewsAndInterests'

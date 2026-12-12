@@ -4,4 +4,4 @@ actions:
   - !powerShell:
       oobe: false
       exeDir: true
-      command: '.\AME.ps1 -Unpin'
+      command: '.\AME.ps1'

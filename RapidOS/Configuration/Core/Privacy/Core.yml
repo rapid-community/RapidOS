@@ -40,13 +40,6 @@ actions:
       type: REG_DWORD
       data: '0'
 
-  # === Disable Windows tracking of app starts ===
-  - !registryValue:
-      path: 'HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
-      value: 'Start_TrackProgs'
-      type: REG_DWORD
-      data: '0'
-
   # === Disable app access to diagnostics information ===
   - !registryValue:
       path: 'HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\appDiagnostics'
@@ -239,3 +232,10 @@ actions:
       value: 'DoNotShowFeedbackNotifications'
       type: REG_DWORD
       data: '1'
+
+  # === Disable Bluetooth LE advertising ===
+  - !registryValue:
+      path: 'HKLM\SOFTWARE\Microsoft\PolicyManager\current\device\Bluetooth'
+      value: 'AllowAdvertising'
+      type: REG_DWORD
+      data: '0'

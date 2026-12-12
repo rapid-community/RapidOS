@@ -1,9 +1,13 @@
 ---
 title: Remove Microsoft Teams
 actions:
-  - !taskKill: {name: '*teams*', ignoreErrors: true}
+  - !taskKill: {name: 'ms-teams', option: 'remove-teams', ignoreErrors: true}
+  - !taskKill: {name: 'Teams', option: 'remove-teams', ignoreErrors: true}
   - !registryValue: {path: 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Communications', value: 'ConfigureChatAutoInstall', type: REG_DWORD, data: '0'}
   - !registryValue: {path: 'HKCU\SOFTWARE\Microsoft\Office\Teams', value: 'PreventInstallationFromMsi', type: REG_DWORD, data: '1'}
+  - !registryValue: {path: 'HKLM\SOFTWARE\Policies\Microsoft\Office\16.0\common\officeupdate', value: 'PreventTeamsInstall', type: REG_DWORD, data: '1', option: 'remove-teams'}
+  - !registryKey: {path: 'HKLM\SOFTWARE\Microsoft\WindowsUpdate\Orchestrator\UScheduler_Oobe\TFLUpdate', operation: delete, option: 'remove-teams'}
+  - !registryValue: {path: 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Orchestrator\UScheduler\TFLUpdate', value: 'workCompleted', type: REG_DWORD, data: '1', option: 'remove-teams'}
   - !powerShell:
       option: 'remove-teams'
       exeDir: true
