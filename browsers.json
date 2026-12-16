@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-11T23:23:44Z",
+  "updated_at": "2026-12-16T17:10:12Z",
   "helium": {
     "version": "0.23.1.1",
     "x64": "https://github.com/imputnet/helium-windows/releases/download/0.23.1.1/helium_0.23.1.1_x64-installer.exe",
@@ -21,9 +21,9 @@
     "sse3": "https://github.com/Alex313031/Mercury/releases/download/v.129.0.2/mercury_129.0.2_win64_SSE3_installer.exe"
   },
   "vivaldi": {
-    "version": "8.3.4191.57",
-    "x64": "https://downloads.vivaldi.com/stable/Vivaldi.8.3.4191.57.x64.exe",
-    "arm64": "https://downloads.vivaldi.com/stable/Vivaldi.8.3.4191.57.arm64.exe"
+    "version": "8.3.4191.59",
+    "x64": "https://downloads.vivaldi.com/stable/Vivaldi.8.3.4191.59.x64.exe",
+    "arm64": "https://downloads.vivaldi.com/stable/Vivaldi.8.3.4191.59.arm64.exe"
   },
   "edge": {
     "version": "159.0.4402.55",
