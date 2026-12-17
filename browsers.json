@@ -1,9 +1,9 @@
 {
-  "updated_at": "2026-12-16T17:10:12Z",
+  "updated_at": "2026-12-17T00:00:42Z",
   "helium": {
-    "version": "0.23.1.1",
-    "x64": "https://github.com/imputnet/helium-windows/releases/download/0.23.1.1/helium_0.23.1.1_x64-installer.exe",
-    "arm64": "https://github.com/imputnet/helium-windows/releases/download/0.23.1.1/helium_0.23.1.1_arm64-installer.exe"
+    "version": "0.23.3.1",
+    "x64": "https://github.com/imputnet/helium-windows/releases/download/0.23.3.1/helium_0.23.3.1_x64-installer.exe",
+    "arm64": "https://github.com/imputnet/helium-windows/releases/download/0.23.3.1/helium_0.23.3.1_arm64-installer.exe"
   },
   "thorium": {
     "version": "M158.0.8127.41",
