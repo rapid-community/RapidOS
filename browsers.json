@@ -1,9 +1,9 @@
 {
-  "updated_at": "2026-12-17T00:00:42Z",
+  "updated_at": "2026-12-18T12:38:43Z",
   "helium": {
-    "version": "0.23.3.1",
-    "x64": "https://github.com/imputnet/helium-windows/releases/download/0.23.3.1/helium_0.23.3.1_x64-installer.exe",
-    "arm64": "https://github.com/imputnet/helium-windows/releases/download/0.23.3.1/helium_0.23.3.1_arm64-installer.exe"
+    "version": "0.23.4.1",
+    "x64": "https://github.com/imputnet/helium-windows/releases/download/0.23.4.1/helium_0.23.4.1_x64-installer.exe",
+    "arm64": "https://github.com/imputnet/helium-windows/releases/download/0.23.4.1/helium_0.23.4.1_arm64-installer.exe"
   },
   "thorium": {
     "version": "M158.0.8127.41",
@@ -26,9 +26,9 @@
     "arm64": "https://downloads.vivaldi.com/stable/Vivaldi.8.3.4191.59.arm64.exe"
   },
   "edge": {
-    "version": "159.0.4402.55",
-    "x64": "https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/9f23c1fb-a743-4cb6-b882-100a949c53ab/MicrosoftEdgeEnterpriseX64.msi",
-    "arm64": "https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/1939aad3-4e1f-4936-a19f-a49eef547853/MicrosoftEdgeEnterpriseARM64.msi"
+    "version": "159.0.4402.70",
+    "x64": "https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/ad1ef938-99b0-463b-be82-2374c2cccc55/MicrosoftEdgeEnterpriseX64.msi",
+    "arm64": "https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/c9752f58-b8b3-48f3-b4ea-1d5f69abcab9/MicrosoftEdgeEnterpriseARM64.msi"
   },
   "brave": {
     "x64": "https://laptop-updates.brave.com/latest/winx64",
