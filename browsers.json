@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-18T21:55:41Z",
+  "updated_at": "2026-12-19T11:58:10Z",
   "helium": {
     "version": "0.23.4.1",
     "x64": "https://github.com/imputnet/helium-windows/releases/download/0.23.4.1/helium_0.23.4.1_x64-installer.exe",
@@ -10,7 +10,8 @@
     "avx2": "https://github.com/gz83/thorium/releases/download/M159.0.8154.74/thorium_AVX2_mini_installer.exe",
     "avx": "https://github.com/gz83/thorium/releases/download/M159.0.8154.74/thorium_AVX_mini_installer.exe",
     "sse4": "https://github.com/gz83/thorium/releases/download/M159.0.8154.74/thorium_SSE4_mini_installer.exe",
-    "sse3": "https://github.com/gz83/thorium/releases/download/M159.0.8154.74/thorium_SSE3_mini_installer.exe"
+    "sse3": "https://github.com/gz83/thorium/releases/download/M159.0.8154.74/thorium_LEGACY_SSE3_mini_installer.exe",
+    "arm64": "https://github.com/gz83/thorium/releases/download/M159.0.8154.74/thorium_ARM64_installer.exe"
   },
   "mercury": {
     "version": "v.129.0.2",
